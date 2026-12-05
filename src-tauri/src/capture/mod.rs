@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{CatalogItem, RoiRect};
 
+mod loadout_vision;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonitorInfo {
     pub index: usize,
@@ -66,9 +68,19 @@ pub struct OcrTestResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedLoadoutEntry {
+    pub item: CatalogItem,
+    pub quantity: i64,
+    pub slot_label: String,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadoutScanResult {
     pub raw_text: String,
     pub matched_items: Vec<CatalogItem>,
+    pub detected_entries: Vec<DetectedLoadoutEntry>,
+    pub reported_total_value: Option<i64>,
     pub preview_png_base64: String,
 }
 
@@ -742,17 +754,7 @@ pub fn scan_loadout_roi(
         (buf, mw, mh)
     };
 
-    let scale = if w > 900 || h > 600 { 1 } else { 3 };
-    let (bgra, out_w, out_h, preview_png_base64) =
-        preprocess_for_ocr_scaled(&rgba, w, h, invert, scale);
-    let raw_text = run_windows_ocr(&bgra, out_w, out_h)?;
-    let matched_items = match_loadout_items(&raw_text, catalog);
-
-    Ok(LoadoutScanResult {
-        raw_text,
-        matched_items,
-        preview_png_base64,
-    })
+    loadout_vision::scan_loadout_rgba(&rgba, w, h, invert, catalog)
 }
 
 pub fn scan_loadout_image_base64(
@@ -782,17 +784,7 @@ pub fn scan_loadout_image_base64(
         return Err("Image dimensions must be greater than 0".to_string());
     }
 
-    let scale = if w > 900 || h > 600 { 1 } else { 3 };
-    let (bgra, out_w, out_h, preview_png_base64) =
-        preprocess_for_ocr_scaled(img.as_raw(), w, h, invert, scale);
-    let raw_text = run_windows_ocr(&bgra, out_w, out_h)?;
-    let matched_items = match_loadout_items(&raw_text, catalog);
-
-    Ok(LoadoutScanResult {
-        raw_text,
-        matched_items,
-        preview_png_base64,
-    })
+    loadout_vision::scan_loadout_rgba(img.as_raw(), w, h, invert, catalog)
 }
 
 pub fn parse_cash_value(raw_text: &str) -> Option<i64> {

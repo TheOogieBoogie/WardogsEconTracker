@@ -27,6 +27,7 @@ import type {
   KitItemEntry,
   KitPreset,
   KitProfitability,
+  LoadoutScanResult,
   RewardRates,
 } from "../types/economy";
 import { CategoryBadge, ItemIcon } from "./ItemIcon";
@@ -230,46 +231,84 @@ export function KitBuilderView(props: {
     };
   }, [bankroll, totalCost]);
 
-  function mergeImportedItems(matched: CatalogItem[], sourceLabel: string) {
-    if (!matched || matched.length === 0) {
+  function mergeImportedItems(res: LoadoutScanResult, sourceLabel: string) {
+    const entries =
+      res.detected_entries && res.detected_entries.length > 0
+        ? res.detected_entries
+        : (res.matched_items ?? []).map((item) => ({
+            item,
+            quantity: 1,
+            slot_label: "OCR",
+            confidence: 1,
+          }));
+
+    if (entries.length === 0) {
       setImportToast({
         kind: "info",
-        text: `No catalog items matched from ${sourceLabel}. Ensure item names are clearly visible (and Loadout ROI is calibrated for live scans).`,
+        text: `No catalog items matched from ${sourceLabel}. Make sure the WARDOGS Inventory screen is visible.`,
       });
       return;
     }
 
-    const existingIds = new Set(items.map((e) => e.item_id));
-    const uniqueNew: KitItemEntry[] = [];
-    const seenNew = new Set<string>();
-
-    for (const catItem of matched) {
-      if (existingIds.has(catItem.id) || seenNew.has(catItem.id)) continue;
-      seenNew.add(catItem.id);
-      uniqueNew.push({
-        item_id: catItem.id,
-        name: catItem.name,
-        category: catItem.category,
-        slot: catItem.slot,
-        price: catItem.price,
-        quantity: 1,
-      });
+    const byId = new Map<string, KitItemEntry>();
+    for (const existing of items) {
+      byId.set(existing.item_id, { ...existing });
     }
 
-    if (uniqueNew.length > 0) {
-      setItems((prev) => [...prev, ...uniqueNew]);
+    let addedCount = 0;
+    let updatedCount = 0;
+    let detectedTotalCost = 0;
+    let detectedUnits = 0;
+
+    for (const det of entries) {
+      const qty = Math.max(1, det.quantity || 1);
+      detectedTotalCost += det.item.price * qty;
+      detectedUnits += qty;
+
+      const prev = byId.get(det.item.id);
+      if (prev) {
+        const nextQty = Math.max(prev.quantity, qty);
+        const nextPrice = det.item.price > 0 ? det.item.price : prev.price;
+        if (nextQty !== prev.quantity || nextPrice !== prev.price) {
+          byId.set(det.item.id, {
+            ...prev,
+            quantity: nextQty,
+            price: nextPrice,
+          });
+          updatedCount += 1;
+        }
+      } else {
+        byId.set(det.item.id, {
+          item_id: det.item.id,
+          name: det.item.name,
+          category: det.item.category,
+          slot: det.item.slot,
+          price: det.item.price,
+          quantity: qty,
+        });
+        addedCount += 1;
+      }
+    }
+
+    const valueSuffix =
+      typeof res.reported_total_value === "number" && res.reported_total_value > 0
+        ? ` · In-game Value: ${formatCash(res.reported_total_value)}`
+        : "";
+
+    if (addedCount > 0 || updatedCount > 0) {
+      setItems(Array.from(byId.values()));
       setImportToast({
         kind: "success",
-        text: `Imported ${uniqueNew.length} ${
-          uniqueNew.length === 1 ? "item" : "items"
-        } from ${sourceLabel}.`,
+        text: `Scanned ${entries.length} items (${detectedUnits} units, ${formatCash(
+          detectedTotalCost
+        )}${valueSuffix}) from ${sourceLabel}.`,
       });
     } else {
       setImportToast({
         kind: "info",
-        text: `Matched ${matched.length} ${
-          matched.length === 1 ? "item" : "items"
-        } from ${sourceLabel}, all already in your kit.`,
+        text: `Matched ${entries.length} items (${formatCash(
+          detectedTotalCost
+        )}${valueSuffix}) from ${sourceLabel}, all already in your kit.`,
       });
     }
   }
@@ -280,7 +319,7 @@ export function KitBuilderView(props: {
     setError(null);
     try {
       const res = await api.scanLoadoutScreen();
-      mergeImportedItems(res.matched_items, "loadout screen");
+      mergeImportedItems(res, "loadout screen");
     } catch (err) {
       setImportToast({
         kind: "error",
@@ -310,7 +349,7 @@ export function KitBuilderView(props: {
       });
       const b64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
       const res = await api.scanLoadoutImage(b64);
-      mergeImportedItems(res.matched_items, "loadout image");
+      mergeImportedItems(res, "loadout image");
     } catch (err) {
       setImportToast({
         kind: "error",

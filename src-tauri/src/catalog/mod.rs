@@ -70,6 +70,7 @@ impl CategoriesField {
 #[derive(Debug, Deserialize)]
 struct RawVendor {
     price: Option<f64>,
+    amount: Option<f64>,
     categories: Option<CategoriesField>,
 }
 
@@ -224,6 +225,10 @@ pub fn parse_catalog_payloads_enriched(
             .and_then(|v| v.price)
             .map(|p| p.round() as i64)
             .unwrap_or(0);
+        let vendor_amount = vendor_entry
+            .and_then(|v| v.amount)
+            .map(|a| a.round() as i64)
+            .filter(|&a| a > 1);
         let vendor_cats = vendor_entry
             .and_then(|v| v.categories.as_ref())
             .map(|c| c.as_joined_string())
@@ -255,6 +260,9 @@ pub fn parse_catalog_payloads_enriched(
         }
         if let Some(max_stack) = raw.max_stack {
             stats_map.insert("maxStack".to_string(), serde_json::json!(max_stack));
+        }
+        if let Some(v_amt) = vendor_amount {
+            stats_map.insert("vendorAmount".to_string(), serde_json::json!(v_amt));
         }
         if let Some(grid) = raw.grid {
             stats_map.insert("grid".to_string(), serde_json::json!(grid));
@@ -818,6 +826,116 @@ pub fn parse_reward_rates(rewards_json: &str) -> RewardRates {
     rates
 }
 
+pub fn parse_wiki_itemdata_prices(lua: &str) -> HashMap<String, i64> {
+    let mut out = HashMap::new();
+    let mut current_id: Option<String> = None;
+    let mut current_price: Option<i64> = None;
+
+    let flush = |id: &mut Option<String>, price: &mut Option<i64>, map: &mut HashMap<String, i64>| {
+        if let (Some(k), Some(p)) = (id.take(), price.take()) {
+            if !k.is_empty() && p > 0 {
+                map.insert(k.to_lowercase(), p);
+            }
+        } else {
+            *id = None;
+            *price = None;
+        }
+    };
+
+    for raw_line in lua.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        // Top-level entry header starts with exactly one leading tab (not two) and ends with `= {`
+        if line.starts_with('\t') && !line.starts_with("\t\t") && line.trim_end().ends_with("= {") {
+            flush(&mut current_id, &mut current_price, &mut out);
+            continue;
+        }
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("id = \"") {
+            if let Some(end) = rest.find('"') {
+                current_id = Some(rest[..end].to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("price = ") {
+            let num_str = rest.trim_end_matches(',').trim();
+            if let Ok(p) = num_str.parse::<f64>() {
+                let rounded = p.round() as i64;
+                if rounded > 0 {
+                    current_price = Some(rounded);
+                }
+            }
+        }
+    }
+    flush(&mut current_id, &mut current_price, &mut out);
+    out
+}
+
+async fn fetch_wardogs_wiki_prices(client: &reqwest::Client) -> HashMap<String, i64> {
+    let titles = [
+        "Module:Itemdata/weapons",
+        "Module:Itemdata/armor",
+        "Module:Itemdata/equipment",
+        "Module:Itemdata/storage",
+        "Module:Itemdata/throwables",
+        "Module:Itemdata/ammunition",
+        "Module:Itemdata/attachments",
+    ]
+    .join("|");
+
+    let params = [
+        ("action", "query"),
+        ("prop", "revisions"),
+        ("rvprop", "content"),
+        ("rvslots", "main"),
+        ("titles", titles.as_str()),
+        ("format", "json"),
+    ];
+
+    let resp = match client.get(WARDOGS_WIKI_API).query(&params).send().await {
+        Ok(r) => r,
+        Err(_) => return HashMap::new(),
+    };
+    let root: Value = match resp.json().await {
+        Ok(v) => v,
+        Err(_) => return HashMap::new(),
+    };
+
+    let mut combined = HashMap::new();
+    if let Some(pages) = root
+        .get("query")
+        .and_then(|q| q.get("pages"))
+        .and_then(Value::as_object)
+    {
+        for page in pages.values() {
+            if let Some(content) = page
+                .get("revisions")
+                .and_then(Value::as_array)
+                .and_then(|revs| revs.first())
+                .and_then(|rev| rev.get("slots"))
+                .and_then(|slots| slots.get("main"))
+                .and_then(|main| main.get("*"))
+                .and_then(Value::as_str)
+            {
+                combined.extend(parse_wiki_itemdata_prices(content));
+            }
+        }
+    }
+    combined
+}
+
+pub fn backfill_prices_from_wiki(items: &mut [CatalogItem], wiki_prices: &HashMap<String, i64>) {
+    if wiki_prices.is_empty() {
+        return;
+    }
+    for item in items.iter_mut() {
+        if item.price <= 0 {
+            if let Some(&p) = wiki_prices.get(&item.id.to_lowercase()) {
+                if p > 0 {
+                    item.price = p;
+                }
+            }
+        }
+    }
+}
+
 pub async fn sync_catalog_from_remote(
     force: bool,
 ) -> Result<(String, Vec<CatalogItem>, RewardRates), String> {
@@ -851,6 +969,7 @@ pub async fn sync_catalog_from_remote(
         ammo_res,
         attachments_res,
         wiki_titles,
+        wiki_prices,
     ) = tokio::join!(
         client.get(format!("{WARDOGS_DATA_BASE}/items.json")).send(),
         client.get(format!("{WARDOGS_DATA_BASE}/weapons.json")).send(),
@@ -860,6 +979,7 @@ pub async fn sync_catalog_from_remote(
         client.get(format!("{WARDOGS_DATA_BASE}/ammo.json")).send(),
         client.get(format!("{WARDOGS_DATA_BASE}/attachments.json")).send(),
         fetch_wardogs_wiki_titles(&client),
+        fetch_wardogs_wiki_prices(&client),
     );
 
     let items_txt = items_res
@@ -900,6 +1020,7 @@ pub async fn sync_catalog_from_remote(
         &ammo_txt,
         &attachments_txt,
     )?;
+    backfill_prices_from_wiki(&mut items, &wiki_prices);
     enrich_items_with_wiki(&mut items, &wiki_titles);
     let reward_rates = parse_reward_rates(&rewards_txt);
     Ok((game_build, items, reward_rates))
@@ -1203,6 +1324,14 @@ mod tests {
         assert_eq!(match_wiki_page("Unreleased Prototype X99", "weapon", &wiki_titles), None);
     }
 
+    #[test]
+    fn test_parse_wiki_itemdata_prices() {
+        let lua = "return {\n\t[\"9k333-verba\"] = {\n\t\tid = \"Id.Item.Launcher_04\",\n\t\tname = \"9K333 Verba\",\n\t\tprice = 800,\n\t},\n\tm500 = {\n\t\tid = \"Id.Item.M500\",\n\t\tname = \"M500\",\n\t\tprice = 1200,\n\t},\n}";
+        let prices = parse_wiki_itemdata_prices(lua);
+        assert_eq!(prices.get("id.item.launcher_04"), Some(&800));
+        assert_eq!(prices.get("id.item.m500"), Some(&1200));
+    }
+
     #[tokio::test]
     async fn test_live_wardogs_data_sync_parses_all_items() {
         let (game_build, items, reward_rates) = sync_catalog_from_remote(true).await.unwrap();
@@ -1211,6 +1340,8 @@ mod tests {
         assert!(items.iter().any(|i| i.category == "weapon" && i.price > 0));
         assert!(items.iter().any(|i| i.category == "attachment" && i.price > 0));
         assert!(reward_rates.kill_base > 0);
+        let m500 = items.iter().find(|i| i.id == "Id.Item.M500").expect("M500 missing");
+        assert!(m500.price > 0, "Expected M500 price backfilled from wardogs.wiki, got {}", m500.price);
         let verified_count = items
             .iter()
             .filter(|i| i.stats.get("wikiVerified").and_then(Value::as_bool) == Some(true))

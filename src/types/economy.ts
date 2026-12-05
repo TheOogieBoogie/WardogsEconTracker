@@ -143,9 +143,18 @@ export interface UnlockGoal {
   created_at: string;
 }
 
+export interface DetectedLoadoutEntry {
+  item: CatalogItem;
+  quantity: number;
+  slot_label: string;
+  confidence: number;
+}
+
 export interface LoadoutScanResult {
   raw_text: string;
   matched_items: CatalogItem[];
+  detected_entries?: DetectedLoadoutEntry[];
+  reported_total_value?: number | null;
   preview_png_base64: string;
 }
 
