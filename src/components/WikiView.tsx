@@ -671,8 +671,8 @@ export function WikiView(props: {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2.5">
-            <BookOpen className="h-5 w-5 text-emerald-400" />
-            <h1 className="text-xl font-bold tracking-tight text-zinc-100">
+            <BookOpen className="h-5 w-5 text-sky-400" />
+            <h1 className="font-display text-2xl font-extrabold uppercase tracking-wide text-zinc-100">
               WARDOGS Wiki &amp; Stats Compendium
             </h1>
             {catalogStatus?.game_build && (
@@ -740,9 +740,9 @@ export function WikiView(props: {
             type="button"
             onClick={handleSyncPatchStats}
             disabled={syncing}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700/80 hover:border-emerald-500/40 hover:bg-zinc-800 text-xs font-medium text-zinc-200 transition-colors disabled:opacity-50 cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 border border-sky-400/35 hover:border-sky-400/70 hover:bg-zinc-800 text-xs font-medium text-zinc-100 transition-colors disabled:opacity-50 cursor-pointer"
           >
-            <RefreshCw className={`h-3.5 w-3.5 text-emerald-400 ${syncing ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-3.5 w-3.5 text-sky-400 ${syncing ? "animate-spin" : ""}`} />
             <span>{syncing ? "Syncing..." : "Sync Patch Stats"}</span>
           </button>
         </div>
@@ -758,7 +758,7 @@ export function WikiView(props: {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search weapons, attachments, ammo, armor, vehicles..."
-              className="w-full pl-9 pr-8 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/50"
+              className="w-full pl-9 pr-8 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-sky-400/60"
             />
             {searchQuery && (
               <button
@@ -843,7 +843,7 @@ export function WikiView(props: {
                 onClick={() => setCategory(cat.id)}
                 className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer flex items-center gap-1.5 ${
                   active
-                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                    ? "bg-sky-400/15 text-sky-300 border-sky-400/45"
                     : "bg-zinc-950/70 text-zinc-400 border-zinc-800 hover:text-zinc-200 hover:border-zinc-700"
                 }`}
               >
@@ -896,7 +896,11 @@ export function WikiView(props: {
                     ? formatCash(item.price)
                     : item.unlock_cost && item.unlock_cost > 0
                       ? `Unlock ${formatCash(item.unlock_cost)}`
-                      : "Free";
+                      : "N/A";
+                const unlockHint =
+                  item.price > 0 && item.unlock_cost && item.unlock_cost > 0
+                    ? `Unlock ${formatCash(item.unlock_cost)}`
+                    : item.slot || null;
 
                 return (
                   <button
@@ -908,7 +912,7 @@ export function WikiView(props: {
                     }}
                     className={`w-full text-left px-3 py-2.5 flex items-center gap-3 transition-colors cursor-pointer ${
                       isSelected
-                        ? "bg-emerald-500/10 border-l-2 border-l-emerald-400"
+                        ? "bg-sky-400/12 border-l-2 border-l-sky-400"
                         : "hover:bg-zinc-800/50 border-l-2 border-l-transparent"
                     }`}
                   >
@@ -951,9 +955,9 @@ export function WikiView(props: {
                       <div className="text-xs font-mono font-semibold tabular-nums text-zinc-200">
                         {displayPrice}
                       </div>
-                      {item.slot && (
+                      {unlockHint && (
                         <div className="text-[10px] text-zinc-500 mt-0.5">
-                          {item.slot}
+                          {unlockHint}
                         </div>
                       )}
                     </div>
@@ -1110,7 +1114,7 @@ function SingleItemDetail({
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         <StatTile
           label="Vendor Price"
-          value={item.price > 0 ? formatCash(item.price) : "Free / N/A"}
+          value={item.price > 0 ? formatCash(item.price) : "N/A"}
           accent={item.price > 0 ? "text-amber-300" : "text-zinc-400"}
         />
         <StatTile

@@ -178,8 +178,8 @@ export function OverlayView() {
   return (
     <div className={`h-screen w-screen bg-transparent select-none ${compact ? "p-1" : "p-1.5"}`}>
       <div
-        style={{ backgroundColor: `rgba(9, 9, 11, ${clampedOpacity})` }}
-        className={`h-full w-full rounded-xl backdrop-blur-md border border-zinc-700/80 flex flex-col justify-between shadow-2xl overflow-hidden ${
+        style={{ backgroundColor: `rgba(7, 12, 24, ${clampedOpacity})` }}
+        className={`h-full w-full rounded-xl backdrop-blur-md border border-sky-400/30 flex flex-col justify-between shadow-[0_12px_36px_rgba(7,12,24,0.85),0_0_20px_-6px_rgba(47,107,255,0.4)] overflow-hidden ${
           compact ? "px-2.5 py-1.5" : "px-3 py-2"
         }`}
       >
@@ -207,7 +207,7 @@ export function OverlayView() {
                     : "bg-zinc-600"
                 }`}
               />
-              <span className="text-[10px] font-mono font-semibold tracking-[0.16em] text-zinc-400 uppercase truncate">
+              <span className="text-[10px] font-mono font-semibold tracking-[0.16em] text-sky-300/85 uppercase truncate">
                 WARDOGS ECON
               </span>
               <Lock className="h-2.5 w-2.5 text-zinc-500 shrink-0" />
@@ -319,10 +319,8 @@ export function OverlayView() {
               <div
                 className={`h-full rounded-full transition-all duration-300 ${
                   isBreakEven
-                    ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]"
-                    : breakEvenPct >= 50
-                      ? "bg-amber-400"
-                      : "bg-zinc-400"
+                    ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,245,157,0.75)]"
+                    : "bg-gradient-to-r from-[#2f6bff] to-[#61d5ff] shadow-[0_0_8px_rgba(97,213,255,0.5)]"
                 }`}
                 style={{ width: `${breakEvenPct}%` }}
               />

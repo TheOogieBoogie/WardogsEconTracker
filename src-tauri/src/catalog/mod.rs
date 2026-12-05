@@ -527,6 +527,8 @@ fn normalize_wiki_spelling(s: &str) -> String {
     s.to_lowercase()
         .replace("armoured", "armored")
         .replace("calibre", "caliber")
+        .replace("hollowpoint", "hp")
+        .replace("hollow point", "hp")
 }
 
 fn normalize_wiki_alnum(s: &str) -> String {
@@ -647,7 +649,11 @@ pub fn match_wiki_page(name: &str, category: &str, wiki_titles: &[String]) -> Op
     None
 }
 
-pub fn enrich_items_with_wiki(items: &mut [CatalogItem], wiki_titles: &[String]) {
+pub fn enrich_items_with_wiki(
+    items: &mut [CatalogItem],
+    wiki_titles: &[String],
+    wiki_meta: &HashMap<String, WikiItemMeta>,
+) {
     if wiki_titles.is_empty() {
         return;
     }
@@ -656,8 +662,15 @@ pub fn enrich_items_with_wiki(items: &mut [CatalogItem], wiki_titles: &[String])
         if !item.stats.is_object() {
             item.stats = Value::Object(serde_json::Map::new());
         }
+        let matched_title = match_wiki_page(&item.name, &item.category, wiki_titles).or_else(|| {
+            wiki_meta
+                .get(&item.id.to_lowercase())
+                .and_then(|m| m.name.as_deref())
+                .and_then(|wn| match_wiki_page(wn, &item.category, wiki_titles))
+        });
+
         if let Some(map) = item.stats.as_object_mut() {
-            if let Some(title) = match_wiki_page(&item.name, &item.category, wiki_titles) {
+            if let Some(title) = matched_title {
                 map.insert("wikiVerified".to_string(), Value::Bool(true));
                 map.insert("wikiTitle".to_string(), Value::String(title.clone()));
                 map.insert("wikiUrl".to_string(), Value::String(encode_wiki_url(&title)));
@@ -826,49 +839,120 @@ pub fn parse_reward_rates(rewards_json: &str) -> RewardRates {
     rates
 }
 
-pub fn parse_wiki_itemdata_prices(lua: &str) -> HashMap<String, i64> {
+#[derive(Debug, Clone, Default)]
+pub struct WikiItemMeta {
+    pub name: Option<String>,
+    pub price: i64,
+    pub amount: Option<i64>,
+    pub unlock_role: Option<String>,
+    pub unlock_level: Option<i64>,
+    pub unlock_cost: Option<i64>,
+}
+
+pub fn parse_wiki_itemdata_meta(lua: &str) -> HashMap<String, WikiItemMeta> {
     let mut out = HashMap::new();
     let mut current_id: Option<String> = None;
-    let mut current_price: Option<i64> = None;
+    let mut current_meta = WikiItemMeta::default();
+    let mut in_unlock = false;
 
-    let flush = |id: &mut Option<String>, price: &mut Option<i64>, map: &mut HashMap<String, i64>| {
-        if let (Some(k), Some(p)) = (id.take(), price.take()) {
-            if !k.is_empty() && p > 0 {
-                map.insert(k.to_lowercase(), p);
+    let flush = |id: &mut Option<String>,
+                 meta: &mut WikiItemMeta,
+                 in_ul: &mut bool,
+                 map: &mut HashMap<String, WikiItemMeta>| {
+        if let Some(k) = id.take() {
+            if !k.is_empty() {
+                map.insert(k.to_lowercase(), std::mem::take(meta));
+            } else {
+                *meta = WikiItemMeta::default();
             }
         } else {
-            *id = None;
-            *price = None;
+            *meta = WikiItemMeta::default();
         }
+        *in_ul = false;
     };
 
     for raw_line in lua.lines() {
         let line = raw_line.trim_end_matches('\r');
         // Top-level entry header starts with exactly one leading tab (not two) and ends with `= {`
         if line.starts_with('\t') && !line.starts_with("\t\t") && line.trim_end().ends_with("= {") {
-            flush(&mut current_id, &mut current_price, &mut out);
+            flush(&mut current_id, &mut current_meta, &mut in_unlock, &mut out);
             continue;
         }
         let trimmed = line.trim();
+        if trimmed == "unlock = {" {
+            in_unlock = true;
+            continue;
+        }
+        if in_unlock {
+            if trimmed == "}," || trimmed == "}" {
+                in_unlock = false;
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("role = \"") {
+                if let Some(end) = rest.find('"') {
+                    let role = rest[..end].trim();
+                    if !role.is_empty() && !role.eq_ignore_ascii_case("None") {
+                        current_meta.unlock_role = Some(role.to_string());
+                    }
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("level = ") {
+                if let Ok(lv) = rest.trim_end_matches(',').trim().parse::<i64>() {
+                    if lv > 0 {
+                        current_meta.unlock_level = Some(lv);
+                    }
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("cash = ") {
+                if let Ok(cost) = rest.trim_end_matches(',').trim().parse::<i64>() {
+                    if cost > 0 {
+                        current_meta.unlock_cost = Some(cost);
+                    }
+                }
+            }
+            continue;
+        }
+
         if let Some(rest) = trimmed.strip_prefix("id = \"") {
             if let Some(end) = rest.find('"') {
                 current_id = Some(rest[..end].to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("name = \"") {
+            if let Some(end) = rest.find('"') {
+                let nm = rest[..end].trim();
+                if !nm.is_empty() {
+                    current_meta.name = Some(nm.to_string());
+                }
             }
         } else if let Some(rest) = trimmed.strip_prefix("price = ") {
             let num_str = rest.trim_end_matches(',').trim();
             if let Ok(p) = num_str.parse::<f64>() {
                 let rounded = p.round() as i64;
                 if rounded > 0 {
-                    current_price = Some(rounded);
+                    current_meta.price = rounded;
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("amount = ") {
+            let num_str = rest.trim_end_matches(',').trim();
+            if let Ok(a) = num_str.parse::<f64>() {
+                let rounded = a.round() as i64;
+                if rounded > 1 {
+                    current_meta.amount = Some(rounded);
                 }
             }
         }
     }
-    flush(&mut current_id, &mut current_price, &mut out);
+    flush(&mut current_id, &mut current_meta, &mut in_unlock, &mut out);
     out
 }
 
-async fn fetch_wardogs_wiki_prices(client: &reqwest::Client) -> HashMap<String, i64> {
+pub fn parse_wiki_itemdata_prices(lua: &str) -> HashMap<String, i64> {
+    parse_wiki_itemdata_meta(lua)
+        .into_iter()
+        .filter(|(_, m)| m.price > 0)
+        .map(|(k, m)| (k, m.price))
+        .collect()
+}
+
+async fn fetch_wardogs_wiki_itemdata(client: &reqwest::Client) -> HashMap<String, WikiItemMeta> {
     let titles = [
         "Module:Itemdata/weapons",
         "Module:Itemdata/armor",
@@ -914,22 +998,96 @@ async fn fetch_wardogs_wiki_prices(client: &reqwest::Client) -> HashMap<String, 
                 .and_then(|main| main.get("*"))
                 .and_then(Value::as_str)
             {
-                combined.extend(parse_wiki_itemdata_prices(content));
+                combined.extend(parse_wiki_itemdata_meta(content));
             }
         }
     }
     combined
 }
 
-pub fn backfill_prices_from_wiki(items: &mut [CatalogItem], wiki_prices: &HashMap<String, i64>) {
-    if wiki_prices.is_empty() {
-        return;
-    }
+pub fn backfill_from_wiki_and_siblings(
+    items: &mut [CatalogItem],
+    wiki_meta: &HashMap<String, WikiItemMeta>,
+) {
+    // Snapshot live unlocks from current items.json (so latest patch unlocks on `.Tracer`
+    // siblings propagate cleanly to non-tracer ammo variants).
+    let live_unlocks: HashMap<String, (Option<String>, Option<i64>, Option<i64>)> = items
+        .iter()
+        .filter(|i| {
+            i.unlock_cost.unwrap_or(0) > 0
+                || i.unlock_level.unwrap_or(0) > 0
+                || i.unlock_role.is_some()
+        })
+        .map(|i| {
+            (
+                i.id.to_lowercase(),
+                (i.unlock_role.clone(), i.unlock_level, i.unlock_cost),
+            )
+        })
+        .collect();
+
     for item in items.iter_mut() {
+        let id_l = item.id.to_lowercase();
+        let tracer_id_l = format!("{id_l}.tracer");
+
+        // 1. Backfill vendor price from wardogs.wiki (direct ID or `.Tracer` sibling)
         if item.price <= 0 {
-            if let Some(&p) = wiki_prices.get(&item.id.to_lowercase()) {
-                if p > 0 {
-                    item.price = p;
+            let p = wiki_meta
+                .get(&id_l)
+                .map(|m| m.price)
+                .filter(|&p| p > 0)
+                .or_else(|| {
+                    wiki_meta
+                        .get(&tracer_id_l)
+                        .map(|m| m.price)
+                        .filter(|&p| p > 0)
+                });
+            if let Some(price) = p {
+                item.price = price;
+            }
+        }
+
+        // 2. Backfill vendorAmount if missing
+        let has_vendor_amt = item
+            .stats
+            .get("vendorAmount")
+            .and_then(Value::as_i64)
+            .is_some_and(|a| a > 1);
+        if !has_vendor_amt {
+            let amt = wiki_meta
+                .get(&id_l)
+                .and_then(|m| m.amount)
+                .or_else(|| wiki_meta.get(&tracer_id_l).and_then(|m| m.amount));
+            if let Some(v_amt) = amt {
+                if !item.stats.is_object() {
+                    item.stats = Value::Object(serde_json::Map::new());
+                }
+                if let Some(map) = item.stats.as_object_mut() {
+                    map.insert("vendorAmount".to_string(), serde_json::json!(v_amt));
+                }
+            }
+        }
+
+        // 3. Backfill unlock requirements (prefer live `.Tracer` sibling from items.json,
+        //    then fall back to wardogs.wiki Module:Itemdata metadata)
+        if item.unlock_role.is_none() && item.unlock_level.is_none() && item.unlock_cost.is_none() {
+            if let Some((role, level, cost)) = live_unlocks.get(&tracer_id_l) {
+                item.unlock_role = role.clone();
+                item.unlock_level = *level;
+                item.unlock_cost = *cost;
+            } else {
+                let meta_ul = wiki_meta
+                    .get(&id_l)
+                    .filter(|m| m.unlock_cost.unwrap_or(0) > 0 || m.unlock_level.unwrap_or(0) > 0)
+                    .or_else(|| {
+                        wiki_meta.get(&tracer_id_l).filter(|m| {
+                            m.unlock_cost.unwrap_or(0) > 0 || m.unlock_level.unwrap_or(0) > 0
+                        })
+                    });
+                if let Some(m) = meta_ul {
+                    item.unlock_role = m.unlock_role.clone();
+                    item.unlock_level = m.unlock_level;
+                    item.unlock_cost = m.unlock_cost;
                 }
             }
         }
@@ -969,7 +1127,7 @@ pub async fn sync_catalog_from_remote(
         ammo_res,
         attachments_res,
         wiki_titles,
-        wiki_prices,
+        wiki_meta,
     ) = tokio::join!(
         client.get(format!("{WARDOGS_DATA_BASE}/items.json")).send(),
         client.get(format!("{WARDOGS_DATA_BASE}/weapons.json")).send(),
@@ -979,7 +1137,7 @@ pub async fn sync_catalog_from_remote(
         client.get(format!("{WARDOGS_DATA_BASE}/ammo.json")).send(),
         client.get(format!("{WARDOGS_DATA_BASE}/attachments.json")).send(),
         fetch_wardogs_wiki_titles(&client),
-        fetch_wardogs_wiki_prices(&client),
+        fetch_wardogs_wiki_itemdata(&client),
     );
 
     let items_txt = items_res
@@ -1020,8 +1178,8 @@ pub async fn sync_catalog_from_remote(
         &ammo_txt,
         &attachments_txt,
     )?;
-    backfill_prices_from_wiki(&mut items, &wiki_prices);
-    enrich_items_with_wiki(&mut items, &wiki_titles);
+    backfill_from_wiki_and_siblings(&mut items, &wiki_meta);
+    enrich_items_with_wiki(&mut items, &wiki_titles, &wiki_meta);
     let reward_rates = parse_reward_rates(&rewards_txt);
     Ok((game_build, items, reward_rates))
 }
@@ -1326,10 +1484,54 @@ mod tests {
 
     #[test]
     fn test_parse_wiki_itemdata_prices() {
-        let lua = "return {\n\t[\"9k333-verba\"] = {\n\t\tid = \"Id.Item.Launcher_04\",\n\t\tname = \"9K333 Verba\",\n\t\tprice = 800,\n\t},\n\tm500 = {\n\t\tid = \"Id.Item.M500\",\n\t\tname = \"M500\",\n\t\tprice = 1200,\n\t},\n}";
-        let prices = parse_wiki_itemdata_prices(lua);
-        assert_eq!(prices.get("id.item.launcher_04"), Some(&800));
-        assert_eq!(prices.get("id.item.m500"), Some(&1200));
+        let lua = "return {\n\t[\"9k333-verba\"] = {\n\t\tid = \"Id.Item.Launcher_04\",\n\t\tname = \"9K333 Verba\",\n\t\tprice = 800,\n\t},\n\tm500 = {\n\t\tid = \"Id.Item.M500\",\n\t\tname = \"M500\",\n\t\tprice = 1200,\n\t},\n\t[\"5-56mm-hp-t\"] = {\n\t\tamount = 30,\n\t\tid = \"Id.Item.556mm.HollowPoint.Tracer\",\n\t\tname = \"5.56mm Flesh Damage (HP) (T)\",\n\t\tprice = 25,\n\t\tunlock = {\n\t\t\tcash = 5000,\n\t\t\tlevel = 10,\n\t\t\trole = \"Career\",\n\t\t},\n\t},\n}";
+        let meta = parse_wiki_itemdata_meta(lua);
+        assert_eq!(meta.get("id.item.launcher_04").map(|m| m.price), Some(800));
+        assert_eq!(meta.get("id.item.m500").map(|m| m.price), Some(1200));
+        let hp_t = meta.get("id.item.556mm.hollowpoint.tracer").unwrap();
+        assert_eq!(hp_t.price, 25);
+        assert_eq!(hp_t.amount, Some(30));
+        assert_eq!(hp_t.unlock_role.as_deref(), Some("Career"));
+        assert_eq!(hp_t.unlock_level, Some(10));
+        assert_eq!(hp_t.unlock_cost, Some(5000));
+
+        // Verify sibling unlock + wiki price backfill for non-(T) ammo
+        let mut items = vec![
+            CatalogItem {
+                id: "Id.Item.556mm.HollowPoint".into(),
+                name: "5.56mm HP".into(),
+                category: "ammo".into(),
+                slot: "Ammo".into(),
+                subtitle: Some("Ammunition".into()),
+                price: 0,
+                unlock_role: None,
+                unlock_level: None,
+                unlock_cost: None,
+                icon_path: None,
+                tags: vec!["Item.Ammo".into()],
+                stats: serde_json::json!({}),
+            },
+            CatalogItem {
+                id: "Id.Item.556mm.HollowPoint.Tracer".into(),
+                name: "5.56mm HP (T)".into(),
+                category: "ammo".into(),
+                slot: "Ammo".into(),
+                subtitle: Some("Ammunition".into()),
+                price: 0,
+                unlock_role: Some("Wardog".into()),
+                unlock_level: Some(12),
+                unlock_cost: Some(15000),
+                icon_path: None,
+                tags: vec!["Item.Ammo".into()],
+                stats: serde_json::json!({}),
+            },
+        ];
+        backfill_from_wiki_and_siblings(&mut items, &meta);
+        assert_eq!(items[0].price, 25);
+        assert_eq!(items[0].unlock_role.as_deref(), Some("Wardog"));
+        assert_eq!(items[0].unlock_level, Some(12));
+        assert_eq!(items[0].unlock_cost, Some(15000));
+        assert_eq!(items[0].stats["vendorAmount"], 30);
     }
 
     #[tokio::test]
@@ -1342,6 +1544,26 @@ mod tests {
         assert!(reward_rates.kill_base > 0);
         let m500 = items.iter().find(|i| i.id == "Id.Item.M500").expect("M500 missing");
         assert!(m500.price > 0, "Expected M500 price backfilled from wardogs.wiki, got {}", m500.price);
+        let hp556 = items
+            .iter()
+            .find(|i| i.id == "Id.Item.556mm.HollowPoint")
+            .expect("5.56mm HP missing");
+        assert!(hp556.price > 0, "Expected 5.56mm HP price > 0, got {}", hp556.price);
+        assert!(
+            hp556.unlock_cost.unwrap_or(0) > 0,
+            "Expected 5.56mm HP unlock_cost > 0, got {:?}",
+            hp556.unlock_cost
+        );
+        let ap308 = items
+            .iter()
+            .find(|i| i.id == "Id.Item.308Win.ArmorPiercing")
+            .expect(".308 AP missing");
+        assert!(ap308.price > 0, "Expected .308 AP price > 0, got {}", ap308.price);
+        assert!(
+            ap308.unlock_cost.unwrap_or(0) > 0,
+            "Expected .308 AP unlock_cost > 0, got {:?}",
+            ap308.unlock_cost
+        );
         let verified_count = items
             .iter()
             .filter(|i| i.stats.get("wikiVerified").and_then(Value::as_bool) == Some(true))

@@ -102,14 +102,14 @@ function ToggleRow({
       <span
         className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
           checked
-            ? "bg-emerald-500/25 border-emerald-500/50"
+            ? "bg-sky-400/25 border-sky-400/55"
             : "bg-zinc-950 border-zinc-700"
         }`}
       >
         <span
           className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
             checked
-              ? "translate-x-4 bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+              ? "translate-x-4 bg-sky-400 shadow-[0_0_8px_rgba(97,213,255,0.85)]"
               : "translate-x-0.5 bg-zinc-500"
           }`}
         />
@@ -387,8 +387,8 @@ export function SettingsView(props: {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2.5">
-            <Settings className="h-5 w-5 text-emerald-400" />
-            <h1 className="text-xl font-bold tracking-tight text-zinc-100">
+            <Settings className="h-5 w-5 text-sky-400" />
+            <h1 className="font-display text-2xl font-extrabold uppercase tracking-wide text-zinc-100">
               Settings &amp; Preferences
             </h1>
           </div>
@@ -416,7 +416,7 @@ export function SettingsView(props: {
       <section className="rounded-xl bg-zinc-900/85 border border-zinc-800 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-lg bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400">
+            <div className="h-9 w-9 rounded-lg bg-sky-400/15 border border-sky-400/40 flex items-center justify-center text-sky-400">
               <Download className="h-4 w-4" />
             </div>
             <div>
@@ -444,7 +444,7 @@ export function SettingsView(props: {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-700/80 text-xs font-semibold text-zinc-200 transition-colors disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw
-              className={`h-3.5 w-3.5 text-emerald-400 ${
+              className={`h-3.5 w-3.5 text-sky-400 ${
                 checkingUpdate ? "animate-spin" : ""
               }`}
             />
@@ -548,7 +548,7 @@ export function SettingsView(props: {
           <div className="space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-800/80">
               <div className="flex items-center gap-2">
-                <Layers className="h-4 w-4 text-emerald-400" />
+                <Layers className="h-4 w-4 text-sky-400" />
                 <h2 className="text-sm font-semibold text-zinc-100">
                   In-Game HUD Overlay
                 </h2>
@@ -570,7 +570,7 @@ export function SettingsView(props: {
                 <span className="font-medium text-zinc-200">
                   HUD Background Opacity
                 </span>
-                <span className="font-mono font-semibold tabular-nums text-emerald-400">
+                <span className="font-mono font-semibold tabular-nums text-sky-400">
                   {Math.round(settings.overlay_opacity * 100)}%
                 </span>
               </div>
@@ -584,7 +584,7 @@ export function SettingsView(props: {
                   const pct = Number(e.target.value);
                   void updateAppSettings({ overlay_opacity: pct / 100 });
                 }}
-                className="w-full accent-emerald-400 cursor-pointer"
+                className="w-full accent-sky-400 cursor-pointer"
               />
               <div className="flex justify-between text-[10px] font-mono text-zinc-500">
                 <span>50% Translucent</span>
@@ -711,7 +711,7 @@ export function SettingsView(props: {
                       }
                       className={`px-3 py-2 rounded-lg border text-center transition-colors cursor-pointer disabled:opacity-50 ${
                         active
-                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                          ? "bg-sky-400/15 border-sky-400/45 text-sky-300"
                           : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
                       }`}
                     >
@@ -793,7 +793,7 @@ export function SettingsView(props: {
             <button
               type="button"
               onClick={onOpenCalibrator}
-              className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25 transition-colors cursor-pointer"
+              className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-sky-400/15 text-sky-300 border border-sky-400/40 hover:bg-sky-400/25 transition-colors cursor-pointer"
             >
               <ScanLine className="h-3.5 w-3.5" />
               <span>Open OCR Calibrator</span>

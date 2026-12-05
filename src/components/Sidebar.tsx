@@ -10,7 +10,6 @@ import {
   Lock,
   ScanLine,
   Settings,
-  Shield,
   Unlock,
 } from "lucide-react";
 import type { CatalogStatus, LiveStateSnapshot } from "../types/economy";
@@ -71,15 +70,18 @@ export function Sidebar({
       {/* Top Section: Brand + Navigation */}
       <div className="space-y-6">
         <div className="flex items-center gap-3 px-1">
-          <div className="relative h-10 w-10 rounded-xl bg-gradient-to-br from-emerald-500/20 via-zinc-900 to-amber-500/15 border border-emerald-500/40 shadow-[inset_0_1px_0_rgba(52,211,153,0.25),0_0_18px_-4px_rgba(16,185,129,0.35)] flex items-center justify-center text-emerald-400">
-            <Shield className="h-5 w-5 drop-shadow-[0_0_6px_rgba(52,211,153,0.45)]" />
-            <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-400 ring-2 ring-zinc-950" />
+          <div className="relative h-10 w-10 shrink-0 rounded-xl bg-zinc-900 border border-sky-400/40 shadow-[0_0_20px_-4px_rgba(97,213,255,0.45)] overflow-hidden">
+            <img
+              src="/app-icon.png"
+              alt="WARDOGS Economy Tracker"
+              className="h-full w-full object-cover"
+            />
           </div>
           <div>
-            <div className="text-base font-bold tracking-wider text-zinc-100 leading-tight">
+            <div className="font-display text-lg font-extrabold tracking-wider text-zinc-100 leading-none">
               WARDOGS
             </div>
-            <div className="text-[10px] font-mono font-semibold tracking-[0.22em] text-emerald-400 uppercase">
+            <div className="text-[10px] font-mono font-semibold tracking-[0.22em] text-sky-400 uppercase mt-0.5">
               ECON TRACKER
             </div>
           </div>
@@ -96,21 +98,21 @@ export function Sidebar({
                 onClick={() => onSelectTab(item.id)}
                 className={`relative overflow-hidden w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 cursor-pointer ${
                   isActive
-                    ? "bg-zinc-900/95 text-zinc-100 border border-zinc-700/80 shadow-sm"
+                    ? "bg-zinc-900/95 text-zinc-100 border border-sky-400/35 shadow-[0_0_16px_-6px_rgba(47,107,255,0.5)]"
                     : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60 hover:border-zinc-800/80 border border-transparent"
                 }`}
               >
                 {isActive && (
-                  <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
+                  <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-sky-400 shadow-[0_0_10px_rgba(97,213,255,0.9)]" />
                 )}
                 <Icon
                   className={`h-4 w-4 transition-colors duration-150 ${
-                    isActive ? "text-emerald-400" : "text-zinc-500"
+                    isActive ? "text-sky-400" : "text-zinc-500"
                   }`}
                 />
                 <span>{item.label}</span>
                 {item.id === "live" && liveState?.session && (
-                  <span className="ml-auto h-2 w-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
+                  <span className="ml-auto h-2 w-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_rgba(52,245,157,0.85)]" />
                 )}
               </button>
             );
@@ -124,16 +126,16 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => onSelectTab("settings")}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold shadow-[0_0_14px_-4px_rgba(16,185,129,0.55)] transition-colors cursor-pointer"
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-full bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/45 text-sky-300 text-xs font-semibold shadow-[0_0_16px_-4px_rgba(97,213,255,0.5)] transition-colors cursor-pointer"
             title={`Update v${availableUpdateVersion} available — open Settings to install`}
           >
             <span className="inline-flex items-center gap-2 min-w-0">
-              <Download className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <Download className="h-3.5 w-3.5 shrink-0 text-sky-400" />
               <span className="truncate font-mono">
                 Update v{availableUpdateVersion}
               </span>
             </span>
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+            <span className="h-2 w-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
           </button>
         )}
 
@@ -196,7 +198,7 @@ export function Sidebar({
             onClick={onToggleOverlay}
             className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
               overlayVisible
-                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/20"
+                ? "bg-sky-400/15 text-sky-300 border-sky-400/40 hover:bg-sky-400/20"
                 : "bg-zinc-900/80 text-zinc-300 border-zinc-800 hover:bg-zinc-800"
             }`}
             title="Toggle HUD Overlay (Ctrl+Shift+O)"
