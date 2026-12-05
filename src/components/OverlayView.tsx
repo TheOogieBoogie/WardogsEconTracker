@@ -82,7 +82,7 @@ export function OverlayView() {
   const locked = liveState?.overlay_locked ?? true;
   const life = liveState?.current_life ?? null;
   const activeKit = liveState?.active_kit ?? null;
-  const kitName = life?.kit_name || activeKit?.name || "No Active Kit";
+  const kitName = life?.kit_name || activeKit?.name || "Live Deployment";
 
   const totalCost = life
     ? life.upfront_cost + life.resupply_cost + life.vehicle_cost

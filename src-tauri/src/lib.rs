@@ -687,6 +687,28 @@ fn clear_demo_data(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn respawn(app: AppHandle, state: State<'_, AppState>) -> Result<LiveStateSnapshot, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    let mut tracker = state.tracker.lock().map_err(|e| e.to_string())?;
+    let snap = tracker.respawn(&db)?;
+    emit_live_state(&app, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
+fn wipe_all_tracking_data(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LiveStateSnapshot, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.wipe_all_tracking_data()?;
+    let mut tracker = state.tracker.lock().map_err(|e| e.to_string())?;
+    let snap = tracker.reset_after_wipe(&db);
+    emit_live_state(&app, &snap);
+    Ok(snap)
+}
+
+#[tauri::command]
 fn has_demo_data(state: State<'_, AppState>) -> Result<bool, String> {
     let db = state.db.lock().map_err(|e| e.to_string())?;
     db.has_demo_data()
@@ -845,13 +867,7 @@ fn register_global_hotkeys(app: &AppHandle) {
     let shortcuts: Vec<(Shortcut, &'static str)> = vec![
         (Shortcut::new(Some(mods), Code::KeyO), "toggle_overlay"),
         (Shortcut::new(Some(mods), Code::KeyL), "toggle_lock"),
-        (Shortcut::new(Some(mods), Code::KeyN), "new_life"),
-        (Shortcut::new(Some(mods), Code::KeyD), "end_life"),
-        (Shortcut::new(Some(mods), Code::Digit1), "kit_1"),
-        (Shortcut::new(Some(mods), Code::Digit2), "kit_2"),
-        (Shortcut::new(Some(mods), Code::Digit3), "kit_3"),
-        (Shortcut::new(Some(mods), Code::Digit4), "kit_4"),
-        (Shortcut::new(Some(mods), Code::Digit5), "kit_5"),
+        (Shortcut::new(Some(mods), Code::KeyN), "respawn"),
     ];
 
     for (sc, action) in shortcuts {
@@ -873,33 +889,13 @@ fn register_global_hotkeys(app: &AppHandle) {
                         .unwrap_or(true);
                     let _ = do_set_overlay_locked(app_handle, next_locked);
                 }
-                "new_life" => {
+                "respawn" => {
                     let st = app_handle.state::<AppState>();
                     if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
-                        if let Ok(snap) = tr.start_new_life(&db, None, true) {
+                        if let Ok(snap) = tr.respawn(&db) {
                             emit_live_state(app_handle, &snap);
                         }
                     };
-                }
-                "end_life" => {
-                    let st = app_handle.state::<AppState>();
-                    if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
-                        if let Ok(snap) = tr.end_current_life(&db, true) {
-                            emit_live_state(app_handle, &snap);
-                        }
-                    };
-                }
-                kit_slot if kit_slot.starts_with("kit_") => {
-                    if let Ok(slot_num) = kit_slot[4..].parse::<i32>() {
-                        let st = app_handle.state::<AppState>();
-                        if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
-                            if let Ok(Some(preset)) = db.get_kit_preset_by_hotkey(slot_num) {
-                                if let Ok(snap) = tr.select_kit_preset(&db, &preset.id) {
-                                    emit_live_state(app_handle, &snap);
-                                }
-                            }
-                        };
-                    }
                 }
                 _ => {}
             }
@@ -1001,6 +997,7 @@ pub fn run() {
             start_new_match,
             start_new_life,
             end_current_life,
+            respawn,
             record_manual_delta,
             select_kit_preset,
             increment_life_stat,
@@ -1027,6 +1024,7 @@ pub fn run() {
             seed_demo_data,
             clear_demo_data,
             has_demo_data,
+            wipe_all_tracking_data,
             get_app_settings,
             save_app_settings,
             reset_overlay_position,

@@ -69,6 +69,7 @@ export const api = {
     }),
   endCurrentLife: (died = true) =>
     invoke<LiveStateSnapshot>("end_current_life", { died }),
+  respawn: () => invoke<LiveStateSnapshot>("respawn"),
   recordManualDelta: (delta: number, eventType: string, note?: string | null) =>
     invoke<LiveStateSnapshot>("record_manual_delta", {
       delta,
@@ -137,6 +138,8 @@ export const api = {
   exportDataJson: () => invoke<string>("export_data_json"),
   exportLivesCsv: (includeDemo: boolean) =>
     invoke<string>("export_lives_csv", { includeDemo }),
+  wipeAllTrackingData: () =>
+    invoke<LiveStateSnapshot>("wipe_all_tracking_data"),
 
   // Events
   onLiveState: (cb: (state: LiveStateSnapshot) => void): Promise<UnlistenFn> =>

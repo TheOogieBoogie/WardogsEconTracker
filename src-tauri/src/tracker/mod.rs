@@ -427,6 +427,32 @@ impl TrackerEngine {
         Ok(self.snapshot(db))
     }
 
+    pub fn respawn(&mut self, db: &Database) -> Result<LiveStateSnapshot, String> {
+        if self
+            .current_life
+            .as_ref()
+            .is_some_and(|l| l.is_active)
+        {
+            self.end_current_life(db, true)?;
+        }
+        self.start_new_life(db, None, false)
+    }
+
+    pub fn reset_after_wipe(&mut self, db: &Database) -> LiveStateSnapshot {
+        self.session = None;
+        self.current_match = None;
+        self.current_life = None;
+        self.active_kit = None;
+        self.last_bankroll = None;
+        self.last_delta = None;
+        self.last_delta_label = None;
+        self.recent_feed_entries.clear();
+        self.pending_feed.clear();
+        self.last_uncorroborated_ocr_drop = None;
+        self.last_uncorroborated_ocr_spike = None;
+        self.snapshot(db)
+    }
+
     pub fn end_current_life(
         &mut self,
         db: &Database,
@@ -1366,5 +1392,26 @@ mod tests {
         assert_eq!(life.resupply_cost, 0);
         assert_eq!(snap.last_bankroll, Some(15_481));
         assert!(snap.recent_events.is_empty());
+    }
+
+    #[test]
+    fn test_respawn_ends_active_life_as_death_and_starts_fresh() {
+        let db = Database::open_in_memory().unwrap();
+        let mut engine = TrackerEngine::new();
+        engine
+            .start_session(&db, Some(10_000), Some("Refinery".into()))
+            .unwrap();
+        let first_life_id = engine.current_life.as_ref().unwrap().id.clone();
+
+        let snap = engine.respawn(&db).unwrap();
+        let new_life = snap.current_life.as_ref().unwrap();
+        assert_ne!(new_life.id, first_life_id);
+        assert!(new_life.is_active);
+        assert_eq!(new_life.deaths, 0);
+
+        let prev_life = db.get_life(&first_life_id).unwrap().unwrap();
+        assert!(!prev_life.is_active);
+        assert_eq!(prev_life.deaths, 1);
+        assert!(prev_life.ended_at.is_some());
     }
 }

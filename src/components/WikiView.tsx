@@ -1241,7 +1241,7 @@ function SingleItemDetail({
           </div>
         ) : (
           <div className="text-xs text-zinc-500 py-2">
-            No tracked lives or sorties using <span className="text-zinc-300">{item.name}</span> yet. Include it in a Kit Preset or deploy with it during a Live Session to track its personal ROI.
+            No tracked lives or sorties using <span className="text-zinc-300">{item.name}</span> yet. Deploy with it during a Live Session to track its personal ROI.
           </div>
         )}
       </div>

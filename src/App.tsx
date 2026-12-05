@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { AnalyticsView } from "./components/AnalyticsView";
 import { CalibratorView } from "./components/CalibratorView";
 import { HistoryView } from "./components/HistoryView";
-import { KitBuilderView } from "./components/KitBuilderView";
 import { LiveSessionView } from "./components/LiveSessionView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type AppTab } from "./components/Sidebar";
@@ -11,14 +10,12 @@ import { api } from "./lib/tauri";
 import { checkForAppUpdate, type UpdateCheckResult } from "./lib/updater";
 import type {
   CatalogStatus,
-  KitPreset,
   LiveStateSnapshot,
 } from "./types/economy";
 
 export function App() {
   const [activeTab, setActiveTab] = useState<AppTab>("live");
   const [liveState, setLiveState] = useState<LiveStateSnapshot | null>(null);
-  const [presets, setPresets] = useState<KitPreset[]>([]);
   const [includeDemo, setIncludeDemo] = useState(false);
   const [hasDemo, setHasDemo] = useState(false);
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
@@ -35,25 +32,15 @@ export function App() {
     }
   }, []);
 
-  const refreshPresets = useCallback(async () => {
-    try {
-      const list = await api.listKitPresets();
-      setPresets(list);
-    } catch {
-      // Ignore
-    }
-  }, []);
-
   const refreshAll = useCallback(async () => {
     await Promise.all([
       refreshLiveState(),
-      refreshPresets(),
       api
         .hasDemoData()
         .then((exists) => setHasDemo(exists))
         .catch(() => {}),
     ]);
-  }, [refreshLiveState, refreshPresets]);
+  }, [refreshLiveState]);
 
   useEffect(() => {
     let active = true;
@@ -61,13 +48,11 @@ export function App() {
 
     Promise.all([
       api.getLiveState().catch(() => null),
-      api.listKitPresets().catch(() => [] as KitPreset[]),
       api.getCatalogStatus().catch(() => null),
       api.hasDemoData().catch(() => false),
-    ]).then(([snap, presetList, catStatus, demoExists]) => {
+    ]).then(([snap, catStatus, demoExists]) => {
       if (!active) return;
       if (snap) setLiveState(snap);
-      setPresets(presetList);
       if (catStatus) {
         setCatalogStatus(catStatus);
         if (catStatus.item_count === 0) {
@@ -186,7 +171,6 @@ export function App() {
         {activeTab === "live" && (
           <LiveSessionView
             liveState={liveState}
-            presets={presets}
             onStateUpdate={setLiveState}
             onRefresh={refreshLiveState}
             onNavigate={setActiveTab}
@@ -198,13 +182,6 @@ export function App() {
             includeDemo={includeDemo}
             onToggleDemo={setIncludeDemo}
             onDemoSeeded={handleDemoSeeded}
-          />
-        )}
-
-        {activeTab === "kits" && (
-          <KitBuilderView
-            presets={presets}
-            onPresetsChanged={refreshPresets}
           />
         )}
 

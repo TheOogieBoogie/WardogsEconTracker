@@ -960,6 +960,19 @@ impl Database {
         Ok(())
     }
 
+    pub fn wipe_all_tracking_data(&self) -> Result<(), String> {
+        for sql in [
+            "DELETE FROM cash_events",
+            "DELETE FROM lives",
+            "DELETE FROM matches",
+            "DELETE FROM sessions",
+            "DELETE FROM kit_presets",
+        ] {
+            self.conn.execute(sql, []).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Seeds realistic WARDOGS sample data (marked `is_demo = 1`) so users can
     /// immediately explore Kit Profitability, Money Pits, and Marginal Gear Impact.
     pub fn seed_demo_data(&self) -> Result<(), String> {
@@ -1268,5 +1281,47 @@ mod tests {
         let all = db.list_all_catalog_items().unwrap();
         assert_eq!(all.len(), 605);
         assert!(all.iter().any(|i| i.name == "M500"));
+    }
+
+    #[test]
+    fn test_wipe_all_tracking_data_preserves_catalog_and_settings() {
+        let mut db = Database::open_in_memory().unwrap();
+        db.seed_demo_data().unwrap();
+        db.replace_catalog_items(&[CatalogItem {
+            id: "Id.Item.M500".into(),
+            name: "M500".into(),
+            category: "weapon".into(),
+            slot: "Primary".into(),
+            subtitle: Some("Shotgun".into()),
+            price: 1200,
+            unlock_role: None,
+            unlock_level: None,
+            unlock_cost: None,
+            icon_path: None,
+            tags: vec![],
+            stats: serde_json::json!({}),
+        }])
+        .unwrap();
+        db.set_meta("ocr_config", "{\"poll_ms\":600}").unwrap();
+        db.set_meta("app_settings", "{\"overlay_opacity\":0.85}").unwrap();
+
+        assert!(!db.list_session_summaries(true).unwrap().is_empty());
+        assert!(!db.list_lives(true, None).unwrap().is_empty());
+        assert!(!db.list_kit_presets().unwrap().is_empty());
+
+        db.wipe_all_tracking_data().unwrap();
+
+        assert!(db.list_session_summaries(true).unwrap().is_empty());
+        assert!(db.list_lives(true, None).unwrap().is_empty());
+        assert!(db.list_kit_presets().unwrap().is_empty());
+        assert_eq!(db.list_all_catalog_items().unwrap().len(), 1);
+        assert_eq!(
+            db.get_meta("ocr_config").unwrap().as_deref(),
+            Some("{\"poll_ms\":600}")
+        );
+        assert_eq!(
+            db.get_meta("app_settings").unwrap().as_deref(),
+            Some("{\"overlay_opacity\":0.85}")
+        );
     }
 }

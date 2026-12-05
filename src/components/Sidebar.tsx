@@ -2,7 +2,6 @@ import {
   Activity,
   BarChart3,
   BookOpen,
-  Crosshair,
   Download,
   Eye,
   EyeOff,
@@ -17,7 +16,6 @@ import type { CatalogStatus, LiveStateSnapshot } from "../types/economy";
 export type AppTab =
   | "live"
   | "analytics"
-  | "kits"
   | "wiki"
   | "history"
   | "calibrate"
@@ -36,7 +34,6 @@ interface SidebarProps {
 const NAV_ITEMS: { id: AppTab; label: string; icon: typeof Activity }[] = [
   { id: "live", label: "Live Session", icon: Activity },
   { id: "analytics", label: "Analytics", icon: BarChart3 },
-  { id: "kits", label: "Kit Builder", icon: Crosshair },
   { id: "wiki", label: "Wiki & Stats", icon: BookOpen },
   { id: "history", label: "History", icon: History },
   { id: "calibrate", label: "OCR Calibrator", icon: ScanLine },
@@ -46,9 +43,7 @@ const NAV_ITEMS: { id: AppTab; label: string; icon: typeof Activity }[] = [
 const HOTKEYS: { keys: string; label: string }[] = [
   { keys: "Ctrl+Shift+O", label: "Overlay" },
   { keys: "Ctrl+Shift+L", label: "Lock" },
-  { keys: "Ctrl+Shift+N", label: "New Life" },
-  { keys: "Ctrl+Shift+D", label: "Died" },
-  { keys: "Ctrl+Shift+1-5", label: "Kits" },
+  { keys: "Ctrl+Shift+N", label: "Respawned" },
 ];
 
 export function Sidebar({

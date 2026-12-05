@@ -18,7 +18,6 @@ import {
   RotateCcw,
   ScanLine,
   Settings,
-  Shield,
   Sparkles,
   Trash2,
   Unlock,
@@ -59,9 +58,7 @@ const POLL_OPTIONS: { ms: number; label: string; sub: string }[] = [
 const HOTKEY_ROWS: { keys: string; action: string }[] = [
   { keys: "Ctrl+Shift+O", action: "Toggle In-Game HUD Overlay" },
   { keys: "Ctrl+Shift+L", action: "Lock / Unlock Overlay Dragging" },
-  { keys: "Ctrl+Shift+N", action: "Start New Life (Active Kit)" },
-  { keys: "Ctrl+Shift+D", action: "End Current Life (Died)" },
-  { keys: "Ctrl+Shift+1–5", action: "Quick-Select Kit Preset Slots 1–5" },
+  { keys: "Ctrl+Shift+N", action: "Respawned (End Life & Start Fresh)" },
 ];
 
 function triggerDownload(filename: string, content: string, mimeType: string) {
@@ -156,11 +153,13 @@ export function SettingsView(props: {
   const [exportingCsv, setExportingCsv] = useState(false);
   const [exportingJson, setExportingJson] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
+  const [confirmWipe, setConfirmWipe] = useState(false);
+  const [wipingData, setWipingData] = useState(false);
 
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
     initialUpdateResult ?? null
   );
-  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [appVersion, setAppVersion] = useState("0.1.2");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [installProgress, setInstallProgress] = useState(0);
@@ -203,7 +202,7 @@ export function SettingsView(props: {
       api.getOcrConfig().catch(() => null),
       api.getAppDataSummary().catch(() => null),
       api.hasDemoData().catch(() => false),
-      getVersion().catch(() => "0.1.0"),
+      getVersion().catch(() => "0.1.2"),
     ]).then(([appSet, ocr, summary, demo, ver]) => {
       if (!active) return;
       setSettings(appSet);
@@ -335,6 +334,22 @@ export function SettingsView(props: {
       flashError(`Failed to clear demo data: ${String(err)}`);
     } finally {
       setDemoBusy(false);
+    }
+  };
+
+  const handleWipeAllData = async () => {
+    setWipingData(true);
+    try {
+      await api.wipeAllTrackingData();
+      onToggleDemo(false);
+      setConfirmWipe(false);
+      await refreshSummary();
+      onDataChanged();
+      flashSaved("Season data wiped — ready for a fresh start!");
+    } catch (err) {
+      flashError(`Failed to wipe data: ${String(err)}`);
+    } finally {
+      setWipingData(false);
     }
   };
 
@@ -879,10 +894,9 @@ export function SettingsView(props: {
                 </div>
               </div>
 
-              <div className="grid grid-cols-5 gap-1.5">
+              <div className="grid grid-cols-4 gap-1.5">
                 {[
                   { label: "Catalog", val: dataSummary.catalog_count },
-                  { label: "Kits", val: dataSummary.preset_count },
                   { label: "Sessions", val: dataSummary.session_count },
                   { label: "Lives", val: dataSummary.life_count },
                   { label: "Events", val: dataSummary.event_count },
@@ -957,6 +971,79 @@ export function SettingsView(props: {
               </button>
             </div>
           </div>
+
+          {/* Season Reset / Wipe Data */}
+          <div className="rounded-lg bg-rose-950/20 border border-rose-500/30 p-3 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-rose-300">
+                  Season Reset / Wipe Data
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                  Deletes all tracked sessions, matches, lives, and cash history
+                  for a new season. Keeps your OCR calibration boxes, app
+                  settings, and synced Wiki catalog intact.
+                </div>
+              </div>
+            </div>
+
+            {!confirmWipe ? (
+              <button
+                type="button"
+                disabled={
+                  wipingData ||
+                  (dataSummary !== null &&
+                    dataSummary.session_count === 0 &&
+                    dataSummary.life_count === 0 &&
+                    dataSummary.event_count === 0)
+                }
+                onClick={() => setConfirmWipe(true)}
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 transition-colors disabled:opacity-40 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Wipe Season Data</span>
+              </button>
+            ) : (
+              <div className="rounded-lg bg-zinc-950/85 border border-rose-500/40 p-2.5 space-y-2">
+                <div className="text-[11px] text-rose-200 leading-relaxed">
+                  Permanently delete{" "}
+                  <span className="font-mono font-bold text-rose-300">
+                    {dataSummary?.session_count ?? 0} sessions
+                  </span>
+                  ,{" "}
+                  <span className="font-mono font-bold text-rose-300">
+                    {dataSummary?.life_count ?? 0} lives
+                  </span>
+                  , and{" "}
+                  <span className="font-mono font-bold text-rose-300">
+                    {dataSummary?.event_count ?? 0} cash events
+                  </span>
+                  ? This cannot be undone (export a JSON backup first if needed).
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={wipingData}
+                    onClick={() => setConfirmWipe(false)}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={wipingData}
+                    onClick={handleWipeAllData}
+                    className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white border border-rose-400/50 transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>
+                      {wipingData ? "Wiping..." : "Confirm Wipe All"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Card 4: Global Hotkeys & About */}
@@ -994,8 +1081,12 @@ export function SettingsView(props: {
           <div className="rounded-xl bg-zinc-950/75 border border-zinc-800/80 p-4 space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="h-8 w-8 rounded-lg bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center text-emerald-400">
-                  <Shield className="h-4 w-4" />
+                <div className="h-8 w-8 rounded-lg bg-zinc-900 border border-sky-400/40 overflow-hidden shrink-0">
+                  <img
+                    src="/app-icon.png"
+                    alt="WARDOGS Economy Tracker"
+                    className="h-full w-full object-cover"
+                  />
                 </div>
                 <div>
                   <div className="text-xs font-bold tracking-wider text-zinc-100">
@@ -1007,7 +1098,7 @@ export function SettingsView(props: {
                 </div>
               </div>
               <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[11px] font-mono font-semibold text-zinc-300">
-                v0.1.0
+                v{appVersion}
               </span>
             </div>
 
@@ -1016,8 +1107,8 @@ export function SettingsView(props: {
               <span className="font-mono text-zinc-200">
                 warpuppies/wardogs-data
               </span>{" "}
-              (Unlicense). All session history, kit presets, and OCR configs are
-              stored locally on your PC in SQLite.
+              (Unlicense). All session history and OCR configs are stored
+              locally on your PC in SQLite.
             </div>
           </div>
         </section>
