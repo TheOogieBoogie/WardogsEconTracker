@@ -52,9 +52,17 @@ const CATALOG_CATEGORIES = [
   "utility",
 ] as const;
 
+const HIDDEN_STAT_KEYS = new Set([
+  "wikiVerified",
+  "wikiTitle",
+  "wikiUrl",
+  "description",
+]);
+
 function formatStatsSummary(stats: Record<string, unknown>): string[] {
   const entries = Object.entries(stats).filter(
-    ([, val]) =>
+    ([key, val]) =>
+      !HIDDEN_STAT_KEYS.has(key) &&
       val !== null &&
       val !== undefined &&
       (typeof val === "number" || typeof val === "string") &&
@@ -76,6 +84,7 @@ export function KitBuilderView(props: {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [category, setCategory] = useState<string>("All");
+  const [showAllCatalog, setShowAllCatalog] = useState(false);
   const [catalogItems, setCatalogItems] = useState<CatalogItem[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
 
@@ -141,7 +150,7 @@ export function KitBuilderView(props: {
     const qParam = searchQuery.trim() ? searchQuery.trim() : undefined;
 
     api
-      .searchCatalogItems(qParam, catParam, 200)
+      .searchCatalogItems(qParam, catParam, 600)
       .then((res) => {
         if (active) setCatalogItems(res);
       })
@@ -156,6 +165,27 @@ export function KitBuilderView(props: {
       active = false;
     };
   }, [searchQuery, category, catalogStatus?.synced_at]);
+
+  const hasWikiMetadata = useMemo(
+    () =>
+      catalogItems.some(
+        (item) =>
+          item.stats &&
+          typeof item.stats === "object" &&
+          (item.stats as Record<string, unknown>).wikiVerified === true
+      ),
+    [catalogItems]
+  );
+
+  const displayedCatalogItems = useMemo(() => {
+    if (!hasWikiMetadata || showAllCatalog) return catalogItems;
+    return catalogItems.filter(
+      (item) =>
+        item.stats &&
+        typeof item.stats === "object" &&
+        (item.stats as Record<string, unknown>).wikiVerified === true
+    );
+  }, [catalogItems, hasWikiMetadata, showAllCatalog]);
 
   const totalCost = useMemo(
     () => items.reduce((sum, entry) => sum + entry.price * entry.quantity, 0),
@@ -982,21 +1012,38 @@ export function KitBuilderView(props: {
               />
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
-              {CATALOG_CATEGORIES.map((cat) => (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {CATALOG_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategory(cat)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium capitalize transition ${
+                      category === cat
+                        ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
+                        : "bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              {hasWikiMetadata && (
                 <button
-                  key={cat}
                   type="button"
-                  onClick={() => setCategory(cat)}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-medium capitalize transition ${
-                    category === cat
-                      ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
-                      : "bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                  onClick={() => setShowAllCatalog((v) => !v)}
+                  title="Switch between wardogs.wiki verified in-game items and all datamined catalog entries"
+                  className={`shrink-0 rounded-md px-2 py-1 text-[10px] font-mono font-semibold border transition cursor-pointer ${
+                    showAllCatalog
+                      ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                      : "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
                   }`}
                 >
-                  {cat}
+                  {showAllCatalog ? "All Items" : "In-Game Only"}
                 </button>
-              ))}
+              )}
             </div>
           </div>
 
@@ -1005,13 +1052,13 @@ export function KitBuilderView(props: {
               <div className="p-6 text-center text-xs text-zinc-500">
                 Loading catalog items...
               </div>
-            ) : catalogItems.length === 0 ? (
+            ) : displayedCatalogItems.length === 0 ? (
               <div className="p-8 text-center text-xs text-zinc-500">
                 No items match your filter. Try clicking &ldquo;Sync Latest Patch Data&rdquo;
                 above if the catalog is empty.
               </div>
             ) : (
-              catalogItems.map((item) => {
+              displayedCatalogItems.map((item) => {
                 const statPills = formatStatsSummary(item.stats);
                 const equippedQty =
                   items.find((e) => e.item_id === item.id)?.quantity ?? 0;

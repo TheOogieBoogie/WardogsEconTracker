@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   ArrowLeftRight,
   BookOpen,
   Check,
   Crosshair,
+  ExternalLink,
   Flame,
   Package,
   RefreshCw,
   Scale,
   Search,
   Shield,
+  ShieldCheck,
   Target,
   Truck,
   Wrench,
@@ -469,6 +472,7 @@ export function WikiView(props: {
   const [searchQuery, setSearchQuery] = useState("");
   const [category, setCategory] = useState<string>("All");
   const [sortBy, setSortBy] = useState<SortOption>("name_asc");
+  const [showUnverified, setShowUnverified] = useState(false);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [compareIds, setCompareIds] = useState<string[]>([]);
@@ -521,18 +525,38 @@ export function WikiView(props: {
     }
   };
 
+  const hasWikiMetadata = useMemo(
+    () => items.some((item) => getStats(item).wikiVerified === true),
+    [items]
+  );
+
+  const verifiedCount = useMemo(
+    () => items.filter((item) => getStats(item).wikiVerified === true).length,
+    [items]
+  );
+
+  const unverifiedCount = useMemo(
+    () => Math.max(0, items.length - verifiedCount),
+    [items.length, verifiedCount]
+  );
+
+  const visiblePool = useMemo(() => {
+    if (!hasWikiMetadata || showUnverified) return items;
+    return items.filter((item) => getStats(item).wikiVerified === true);
+  }, [items, hasWikiMetadata, showUnverified]);
+
   const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = { All: items.length };
-    for (const item of items) {
+    const counts: Record<string, number> = { All: visiblePool.length };
+    for (const item of visiblePool) {
       const cat = item.category.toLowerCase();
       counts[cat] = (counts[cat] ?? 0) + 1;
     }
     return counts;
-  }, [items]);
+  }, [visiblePool]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = items.filter((item) => {
+    const list = visiblePool.filter((item) => {
       if (category !== "All" && item.category.toLowerCase() !== category) {
         return false;
       }
@@ -572,14 +596,14 @@ export function WikiView(props: {
       }
     });
     return sorted;
-  }, [items, searchQuery, category, sortBy]);
+  }, [visiblePool, searchQuery, category, sortBy]);
 
   useEffect(() => {
     if (filteredItems.length === 0) return;
-    if (!selectedId || !items.some((i) => i.id === selectedId)) {
+    if (!selectedId || !filteredItems.some((i) => i.id === selectedId)) {
       setSelectedId(filteredItems[0].id);
     }
-  }, [filteredItems, selectedId, items]);
+  }, [filteredItems, selectedId]);
 
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedId) ?? filteredItems[0] ?? null,
@@ -764,7 +788,49 @@ export function WikiView(props: {
               <option value="speed_desc">Top Speed High-Low</option>
             </select>
           </div>
+
+          {hasWikiMetadata && unverifiedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowUnverified((v) => !v)}
+              title="Toggle unreleased or datamined items not listed on wardogs.wiki"
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                showUnverified
+                  ? "bg-amber-500/15 text-amber-300 border-amber-500/40 hover:bg-amber-500/25"
+                  : "bg-zinc-950 text-zinc-300 border-zinc-800 hover:border-zinc-700 hover:text-zinc-100"
+              }`}
+            >
+              {showUnverified ? (
+                <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+              ) : (
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+              )}
+              <span>
+                {showUnverified
+                  ? `Showing Unverified (+${unverifiedCount})`
+                  : `Include Unverified (${unverifiedCount})`}
+              </span>
+            </button>
+          )}
         </div>
+
+        {!loading && items.length > 0 && !hasWikiMetadata && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-sky-500/10 border border-sky-500/25 px-3 py-2 text-xs text-sky-200/90">
+            <span>
+              Your local catalog hasn&apos;t been cross-referenced with{" "}
+              <span className="font-mono text-sky-300">wardogs.wiki</span> yet. Click{" "}
+              <span className="font-semibold text-zinc-100">Sync Patch Stats</span> to filter out unreleased/datamined items.
+            </span>
+            <button
+              type="button"
+              onClick={handleSyncPatchStats}
+              disabled={syncing}
+              className="shrink-0 px-2.5 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-[11px] font-semibold text-sky-200 transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {syncing ? "Syncing..." : "Sync Now"}
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5">
           {CATEGORIES.map((cat) => {
@@ -867,6 +933,13 @@ export function WikiView(props: {
                       </div>
                       <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                         <CategoryBadge category={item.category} />
+                        {showUnverified &&
+                          hasWikiMetadata &&
+                          getStats(item).wikiVerified !== true && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[9px] font-mono uppercase text-amber-300">
+                              Unverified
+                            </span>
+                          )}
                         {keyStat && (
                           <span className="px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-[10px] font-mono tabular-nums text-zinc-300">
                             {keyStat}
@@ -944,6 +1017,9 @@ function SingleItemDetail({
   const weight = extractWeight(stats);
   const gridSize = extractGridSize(stats);
   const cat = item.category.toLowerCase();
+  const wikiVerified = stats.wikiVerified === true;
+  const wikiUnverified = stats.wikiVerified === false;
+  const wikiUrl = asStr(stats.wikiUrl);
 
   const { itemStat, vehicleStat } = findPersonalRecord(item, analytics);
 
@@ -970,6 +1046,29 @@ function SingleItemDetail({
                 <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-[10px] font-mono uppercase tracking-wider text-zinc-400">
                   {item.slot}
                 </span>
+              )}
+              {wikiVerified && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-mono font-semibold text-emerald-300">
+                  <ShieldCheck className="h-3 w-3" />
+                  Verified on wardogs.wiki
+                </span>
+              )}
+              {wikiUnverified && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono font-semibold text-amber-300">
+                  <AlertTriangle className="h-3 w-3" />
+                  Unverified / Datamined
+                </span>
+              )}
+              {wikiUrl && (
+                <a
+                  href={wikiUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 hover:border-emerald-500/40 text-[10px] font-mono text-zinc-300 hover:text-emerald-300 transition-colors"
+                >
+                  <span>wardogs.wiki</span>
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </a>
               )}
             </div>
             {item.subtitle && (
@@ -1551,6 +1650,9 @@ function GenericStatsPanel({ stats }: { stats: AnyStats }) {
   const entries = Object.entries(stats).filter(
     ([k, v]) =>
       k !== "description" &&
+      k !== "wikiVerified" &&
+      k !== "wikiTitle" &&
+      k !== "wikiUrl" &&
       v !== null &&
       v !== undefined &&
       (typeof v === "number" || typeof v === "string" || typeof v === "boolean")

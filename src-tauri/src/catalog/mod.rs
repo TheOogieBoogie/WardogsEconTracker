@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub const WARDOGS_DATA_BASE: &str = "https://warpuppies.github.io/wardogs-data/v1";
+pub const WARDOGS_WIKI_API: &str = "https://wardogs.wiki/api.php";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogStatus {
@@ -189,6 +190,16 @@ pub fn parse_catalog_payloads_enriched(
         }
     }
 
+    let mut vehicle_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let parsed_vehicles: Vec<Value> = serde_json::from_str::<VehiclesEnvelope>(vehicles_json)
+        .map(|ve| ve.vehicles)
+        .unwrap_or_default();
+    for v in &parsed_vehicles {
+        if let Some(id) = v.get("id").and_then(|s| s.as_str()) {
+            vehicle_ids.insert(id.to_string());
+        }
+    }
+
     let mut out: Vec<CatalogItem> = Vec::with_capacity(items_env.items.len() + 64);
     let mut seen_ids = std::collections::HashSet::new();
 
@@ -218,6 +229,10 @@ pub fn parse_catalog_payloads_enriched(
             .map(|c| c.as_joined_string())
             .unwrap_or_default();
 
+        if is_internal_junk_item(&raw.id, &name, price, raw.icon.as_deref()) {
+            continue;
+        }
+
         let (category, slot) = classify_item(
             &raw.id,
             raw.subtitle.as_deref(),
@@ -225,6 +240,7 @@ pub fn parse_catalog_payloads_enriched(
             &tags,
             weapon_map.contains_key(&raw.id),
             armor_map.contains_key(&raw.id),
+            vehicle_ids.contains(&raw.id),
         );
 
         let mut stats_map = serde_json::Map::new();
@@ -323,68 +339,95 @@ pub fn parse_catalog_payloads_enriched(
     }
 
     // Add vehicles from vehicles.json if not already present
-    if let Ok(ve) = serde_json::from_str::<VehiclesEnvelope>(vehicles_json) {
-        for v in ve.vehicles {
-            let id = match v.get("id").and_then(|s| s.as_str()) {
-                Some(s) => s.to_string(),
-                None => continue,
-            };
-            if seen_ids.contains(&id) {
-                continue;
-            }
-            let name = v
-                .get("name")
-                .and_then(|s| s.as_str())
-                .unwrap_or(&id)
-                .to_string();
-            let price = v
-                .get("price")
-                .or_else(|| v.get("cost"))
-                .and_then(|p| p.as_i64())
-                .unwrap_or(0);
-
-            let mut veh_stats = serde_json::Map::new();
-            for key in [
-                "seats",
-                "maxSpeed",
-                "weapons",
-                "health",
-                "maxFuel",
-                "fuelEconomy",
-                "kmPerLiter",
-                "mass",
-                "counterMeasures",
-                "destroyedExplosion",
-            ] {
-                insert_if_present(&mut veh_stats, key, v.get(key));
-            }
-            let stats = Value::Object(veh_stats);
-
-            let first_icon = v
-                .get("weaponIcons")
-                .and_then(|m| m.as_object())
-                .and_then(|obj| obj.values().next())
-                .and_then(|val| val.as_str())
-                .map(str::to_string);
-
-            out.push(CatalogItem {
-                id,
-                name,
-                category: "vehicle".into(),
-                slot: "Vehicle".into(),
-                subtitle: Some("Vehicle".into()),
-                price,
-                unlock_role: None,
-                unlock_level: None,
-                unlock_cost: None,
-                icon_path: first_icon,
-                tags: vec!["Vehicle".into()],
-                stats,
-            });
+    for v in parsed_vehicles {
+        let id = match v.get("id").and_then(|s| s.as_str()) {
+            Some(s) => s.to_string(),
+            None => continue,
+        };
+        if seen_ids.contains(&id) {
+            continue;
         }
+        let name = v
+            .get("name")
+            .and_then(|s| s.as_str())
+            .unwrap_or(&id)
+            .to_string();
+        let price = v
+            .get("price")
+            .or_else(|| v.get("cost"))
+            .and_then(|p| p.as_i64())
+            .unwrap_or(0);
+
+        let mut veh_stats = serde_json::Map::new();
+        for key in [
+            "seats",
+            "maxSpeed",
+            "weapons",
+            "health",
+            "maxFuel",
+            "fuelEconomy",
+            "kmPerLiter",
+            "mass",
+            "counterMeasures",
+            "destroyedExplosion",
+        ] {
+            insert_if_present(&mut veh_stats, key, v.get(key));
+        }
+        let stats = Value::Object(veh_stats);
+
+        let first_icon = v
+            .get("weaponIcons")
+            .and_then(|m| m.as_object())
+            .and_then(|obj| obj.values().next())
+            .and_then(|val| val.as_str())
+            .map(str::to_string);
+
+        out.push(CatalogItem {
+            id,
+            name,
+            category: "vehicle".into(),
+            slot: "Vehicle".into(),
+            subtitle: Some("Vehicle".into()),
+            price,
+            unlock_role: None,
+            unlock_level: None,
+            unlock_cost: None,
+            icon_path: first_icon,
+            tags: vec!["Vehicle".into()],
+            stats,
+        });
     }
 
     Ok(out)
+}
+
+fn is_internal_junk_item(id: &str, name: &str, price: i64, icon: Option<&str>) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.starts_with("Id.") || trimmed.starts_with("ID.") {
+        return true;
+    }
+    let nl = trimmed.to_lowercase();
+    let id_l = id.to_lowercase();
+
+    if nl.contains("(sb)")
+        || nl.contains("barrel test")
+        || nl.contains("hotpotato")
+        || nl.contains("hot potato")
+        || id_l.contains("hotpotato")
+        || nl.contains("vehicle storage")
+        || nl.contains("card 1")
+        || nl.contains("card 2")
+        || nl == "fists"
+        || nl == "golden grenade"
+    {
+        return true;
+    }
+
+    if nl == "machine gun" && price == 0 && icon.is_none() {
+        return true;
+    }
+
+    false
 }
 
 fn classify_item(
@@ -394,7 +437,9 @@ fn classify_item(
     tags: &[String],
     is_weapon: bool,
     is_armor: bool,
+    is_vehicle: bool,
 ) -> (String, String) {
+    let id_l = id.to_lowercase();
     let sub_l = subtitle.unwrap_or("").to_lowercase();
     let vc_l = vendor_cats.to_lowercase();
     let tags_joined = tags.join(" ").to_lowercase();
@@ -408,6 +453,17 @@ fn classify_item(
             "Primary"
         };
         return ("weapon".into(), slot.into());
+    }
+
+    if is_vehicle
+        || vc_l.contains("vendor.category.vehicle")
+        || vc_l.contains("vehicle")
+        || tags_joined.contains("item.vehicle")
+        || id_l.starts_with("vehicle.")
+        || id_l.contains("t-72b3")
+        || id_l.contains("t72b3")
+    {
+        return ("vehicle".into(), "Vehicle".into());
     }
 
     if is_armor || vc_l.contains("armor") || tags_joined.contains("item.armor") || sub_l.contains("armor") {
@@ -435,7 +491,20 @@ fn classify_item(
         return ("ammo".into(), "Ammo".into());
     }
 
-    if vc_l.contains("medical") || tags_joined.contains("medical") || sub_l.contains("medical") || id.to_lowercase().contains("med") {
+    let is_med_id = [
+        "medkit",
+        "medic",
+        "bandage",
+        "defib",
+        "resuscitator",
+        "stim",
+        "adrenaline",
+        "trauma",
+        "hemostatic",
+    ]
+    .iter()
+    .any(|kw| id_l.contains(kw));
+    if vc_l.contains("medical") || tags_joined.contains("medical") || sub_l.contains("medical") || is_med_id {
         return ("medical".into(), "Medical".into());
     }
 
@@ -443,11 +512,205 @@ fn classify_item(
         return ("throwable".into(), "Throwable".into());
     }
 
-    if vc_l.contains("vehicle") {
-        return ("vehicle".into(), "Vehicle".into());
+    ("utility".into(), "Utility".into())
+}
+
+fn normalize_wiki_spelling(s: &str) -> String {
+    s.to_lowercase()
+        .replace("armoured", "armored")
+        .replace("calibre", "caliber")
+}
+
+fn normalize_wiki_alnum(s: &str) -> String {
+    normalize_wiki_spelling(s)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+fn normalize_wiki_tokens(s: &str) -> Vec<String> {
+    normalize_wiki_spelling(s)
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn encode_wiki_url(title: &str) -> String {
+    let mut out = String::from("https://wardogs.wiki/");
+    for b in title.replace(' ', "_").bytes() {
+        match b {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b'('
+            | b')'
+            | b'/'
+            | b':' => out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+pub fn match_wiki_page(name: &str, category: &str, wiki_titles: &[String]) -> Option<String> {
+    if wiki_titles.is_empty() {
+        return None;
     }
 
-    ("utility".into(), "Utility".into())
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // 1. Direct normalized alphanumeric match (handles brackets `[...]` vs `(...)`,
+    //    `Stim Pen` vs `Stimpen`, `Armoured` vs `Armored`, punctuation, and casing).
+    let target_alnum = normalize_wiki_alnum(trimmed);
+    if target_alnum.is_empty() {
+        return None;
+    }
+    if let Some(found) = wiki_titles
+        .iter()
+        .find(|t| normalize_wiki_alnum(t) == target_alnum)
+    {
+        return Some(found.clone());
+    }
+
+    // 2. Known naming / abbreviation aliases between wardogs-data and wardogs.wiki.
+    let lower = normalize_wiki_spelling(trimmed);
+    let mut aliases: Vec<String> = Vec::new();
+
+    if lower.contains("supply crate") {
+        aliases.push(lower.replace("supply crate", "crate"));
+    }
+    if category.eq_ignore_ascii_case("ammo") || lower.starts_with('.') || lower.contains("buckshot") || lower.contains("slug") {
+        match lower.as_str() {
+            ".308 ap" => aliases.push(".308 Win Armor Piercing (AP)".into()),
+            ".308 hp" => aliases.push(".308 Win Flesh Damage (HP)".into()),
+            "7mm buckshot" => aliases.push("12g 7mm Buckshot".into()),
+            "rifled slug" => aliases.push("12g Rifled Slug".into()),
+            _ => {
+                if lower.contains("buckshot") || lower.contains("slug") {
+                    aliases.push(format!("12g {trimmed}"));
+                }
+            }
+        }
+    }
+
+    for alias in &aliases {
+        let alias_alnum = normalize_wiki_alnum(alias);
+        if let Some(found) = wiki_titles
+            .iter()
+            .find(|t| normalize_wiki_alnum(t) == alias_alnum)
+        {
+            return Some(found.clone());
+        }
+    }
+
+    // 3. Clean token-subset match for multi-token names (e.g. `.308 AP` -> `.308 Win Armor Piercing (AP)`,
+    //    `7mm Buckshot` -> `12g 7mm Buckshot`).
+    let item_tokens = normalize_wiki_tokens(trimmed);
+    if item_tokens.len() >= 2 {
+        let max_extra = if category.eq_ignore_ascii_case("ammo") { 3 } else { 2 };
+        let mut best: Option<(&String, usize)> = None;
+        for title in wiki_titles {
+            let title_tokens = normalize_wiki_tokens(title);
+            if title_tokens.len() < item_tokens.len()
+                || title_tokens.len() > item_tokens.len() + max_extra
+            {
+                continue;
+            }
+            if item_tokens.iter().all(|tok| title_tokens.iter().any(|tt| tt == tok)) {
+                let extra = title_tokens.len() - item_tokens.len();
+                if best.is_none_or(|(_, best_extra)| extra < best_extra) {
+                    best = Some((title, extra));
+                }
+            }
+        }
+        if let Some((title, _)) = best {
+            return Some(title.clone());
+        }
+    }
+
+    None
+}
+
+pub fn enrich_items_with_wiki(items: &mut [CatalogItem], wiki_titles: &[String]) {
+    if wiki_titles.is_empty() {
+        return;
+    }
+
+    for item in items.iter_mut() {
+        if !item.stats.is_object() {
+            item.stats = Value::Object(serde_json::Map::new());
+        }
+        if let Some(map) = item.stats.as_object_mut() {
+            if let Some(title) = match_wiki_page(&item.name, &item.category, wiki_titles) {
+                map.insert("wikiVerified".to_string(), Value::Bool(true));
+                map.insert("wikiTitle".to_string(), Value::String(title.clone()));
+                map.insert("wikiUrl".to_string(), Value::String(encode_wiki_url(&title)));
+            } else {
+                map.insert("wikiVerified".to_string(), Value::Bool(false));
+            }
+        }
+    }
+}
+
+async fn fetch_wardogs_wiki_titles(client: &reqwest::Client) -> Vec<String> {
+    let mut titles: Vec<String> = Vec::new();
+    let mut apcontinue: Option<String> = None;
+
+    for _ in 0..20 {
+        let mut params: Vec<(&str, String)> = vec![
+            ("action", "query".into()),
+            ("list", "allpages".into()),
+            ("aplimit", "500".into()),
+            ("format", "json".into()),
+        ];
+        if let Some(ref cont) = apcontinue {
+            params.push(("apcontinue", cont.clone()));
+        }
+
+        let resp = match client.get(WARDOGS_WIKI_API).query(&params).send().await {
+            Ok(r) => r,
+            Err(_) => break,
+        };
+        let root: Value = match resp.json().await {
+            Ok(v) => v,
+            Err(_) => break,
+        };
+
+        if let Some(pages) = root
+            .get("query")
+            .and_then(|q| q.get("allpages"))
+            .and_then(Value::as_array)
+        {
+            for page in pages {
+                if let Some(title) = page.get("title").and_then(Value::as_str) {
+                    // Skip translated subpages (e.g., `M4A1/de`, `M4A1/zh-hans`)
+                    if !title.contains('/') {
+                        titles.push(title.to_string());
+                    }
+                }
+            }
+        }
+
+        apcontinue = root
+            .get("continue")
+            .and_then(|c| c.get("apcontinue"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        if apcontinue.is_none() {
+            break;
+        }
+    }
+
+    titles
 }
 
 fn extract_reward_modifier(entry: &Value, key: &str) -> Option<f64> {
@@ -579,7 +842,16 @@ pub async fn sync_catalog_from_remote(
     let game_build = idx.game_build.unwrap_or_else(|| "unknown".into());
     let _ = force;
 
-    let (items_res, weapons_res, equip_res, veh_res, rewards_res, ammo_res, attachments_res) = tokio::join!(
+    let (
+        items_res,
+        weapons_res,
+        equip_res,
+        veh_res,
+        rewards_res,
+        ammo_res,
+        attachments_res,
+        wiki_titles,
+    ) = tokio::join!(
         client.get(format!("{WARDOGS_DATA_BASE}/items.json")).send(),
         client.get(format!("{WARDOGS_DATA_BASE}/weapons.json")).send(),
         client.get(format!("{WARDOGS_DATA_BASE}/equipment.json")).send(),
@@ -587,6 +859,7 @@ pub async fn sync_catalog_from_remote(
         client.get(format!("{WARDOGS_DATA_BASE}/rewards.json")).send(),
         client.get(format!("{WARDOGS_DATA_BASE}/ammo.json")).send(),
         client.get(format!("{WARDOGS_DATA_BASE}/attachments.json")).send(),
+        fetch_wardogs_wiki_titles(&client),
     );
 
     let items_txt = items_res
@@ -619,7 +892,7 @@ pub async fn sync_catalog_from_remote(
         Err(_) => String::new(),
     };
 
-    let items = parse_catalog_payloads_enriched(
+    let mut items = parse_catalog_payloads_enriched(
         &items_txt,
         &weapons_txt,
         &equip_txt,
@@ -627,6 +900,7 @@ pub async fn sync_catalog_from_remote(
         &ammo_txt,
         &attachments_txt,
     )?;
+    enrich_items_with_wiki(&mut items, &wiki_titles);
     let reward_rates = parse_reward_rates(&rewards_txt);
     Ok((game_build, items, reward_rates))
 }
@@ -859,6 +1133,76 @@ mod tests {
         assert_eq!(ap.stats["maxStack"], 60);
     }
 
+    #[test]
+    fn test_junk_filter_and_classify_fixes() {
+        assert!(is_internal_junk_item("Id.Item.M500Barrel", "Id.Item.M500Barrel", 0, None));
+        assert!(is_internal_junk_item("ID.Item.AR_01", "ID.Item.AR_01_BRL_02", 0, None));
+        assert!(is_internal_junk_item("Id.Item.SB155", "155mm Expensive (SB)", 500, None));
+        assert!(is_internal_junk_item("Id.Item.TankTest", "Tank Barrel Test", 0, None));
+        assert!(is_internal_junk_item("Id.Item.HotPotato", "HotPotato", 0, None));
+        assert!(is_internal_junk_item("Id.Item.VehStor", "Medium Vehicle Storage", 0, None));
+        assert!(is_internal_junk_item("Id.Item.Card", "Alpha Card 1", 0, None));
+        assert!(is_internal_junk_item("Id.Item.Fists", "Fists", 0, None));
+        assert!(is_internal_junk_item("Id.Item.MG", "Machine Gun", 0, None));
+        assert!(!is_internal_junk_item("Id.Item.M500", "M500", 1200, Some("m500.png")));
+        assert!(!is_internal_junk_item("Id.Item.MediumBackpack", "Medium Backpack", 400, Some("bp.png")));
+
+        // Medium Backpack must be utility, not medical
+        let (cat, slot) = classify_item("Id.Item.MediumBackpack", Some("Backpack"), "", &[], false, false, false);
+        assert_eq!(cat, "utility");
+        assert_eq!(slot, "Utility");
+
+        // T-72B3 must be vehicle, not armor
+        let (vcat, vslot) = classify_item("Id.Item.T-72B3", Some("Armored MBT"), "", &[], false, true, false);
+        assert_eq!(vcat, "vehicle");
+        assert_eq!(vslot, "Vehicle");
+
+        // Actual medical items still classify as medical
+        let (mcat, _) = classify_item("Id.Item.Medkit", None, "", &[], false, false, false);
+        assert_eq!(mcat, "medical");
+    }
+
+    #[test]
+    fn test_match_wiki_page_variants() {
+        let wiki_titles: Vec<String> = vec![
+            "M500".into(),
+            "Kodiak (Pickup)".into(),
+            "Humvee (M249)".into(),
+            "Stimpen".into(),
+            "Large Armored Crate".into(),
+            ".308 Win Armor Piercing (AP)".into(),
+            ".308 Win Flesh Damage (HP)".into(),
+            "12g 7mm Buckshot".into(),
+            "12g Rifled Slug".into(),
+        ];
+
+        assert_eq!(match_wiki_page("M500", "weapon", &wiki_titles).as_deref(), Some("M500"));
+        assert_eq!(match_wiki_page("Kodiak [Pickup]", "vehicle", &wiki_titles).as_deref(), Some("Kodiak (Pickup)"));
+        assert_eq!(match_wiki_page("Humvee [M249]", "vehicle", &wiki_titles).as_deref(), Some("Humvee (M249)"));
+        assert_eq!(match_wiki_page("Stim Pen", "medical", &wiki_titles).as_deref(), Some("Stimpen"));
+        assert_eq!(
+            match_wiki_page("Large Armoured Supply Crate", "utility", &wiki_titles).as_deref(),
+            Some("Large Armored Crate")
+        );
+        assert_eq!(
+            match_wiki_page(".308 AP", "ammo", &wiki_titles).as_deref(),
+            Some(".308 Win Armor Piercing (AP)")
+        );
+        assert_eq!(
+            match_wiki_page(".308 HP", "ammo", &wiki_titles).as_deref(),
+            Some(".308 Win Flesh Damage (HP)")
+        );
+        assert_eq!(
+            match_wiki_page("7mm Buckshot", "ammo", &wiki_titles).as_deref(),
+            Some("12g 7mm Buckshot")
+        );
+        assert_eq!(
+            match_wiki_page("Rifled Slug", "ammo", &wiki_titles).as_deref(),
+            Some("12g Rifled Slug")
+        );
+        assert_eq!(match_wiki_page("Unreleased Prototype X99", "weapon", &wiki_titles), None);
+    }
+
     #[tokio::test]
     async fn test_live_wardogs_data_sync_parses_all_items() {
         let (game_build, items, reward_rates) = sync_catalog_from_remote(true).await.unwrap();
@@ -867,5 +1211,13 @@ mod tests {
         assert!(items.iter().any(|i| i.category == "weapon" && i.price > 0));
         assert!(items.iter().any(|i| i.category == "attachment" && i.price > 0));
         assert!(reward_rates.kill_base > 0);
+        let verified_count = items
+            .iter()
+            .filter(|i| i.stats.get("wikiVerified").and_then(Value::as_bool) == Some(true))
+            .count();
+        assert!(
+            verified_count > 200,
+            "Expected >200 wiki-verified items, got {verified_count}"
+        );
     }
 }

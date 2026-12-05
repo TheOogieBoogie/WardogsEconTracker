@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   AlertCircle,
   Check,
@@ -159,6 +160,7 @@ export function SettingsView(props: {
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
     initialUpdateResult ?? null
   );
+  const [appVersion, setAppVersion] = useState("0.1.0");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [installProgress, setInstallProgress] = useState(0);
@@ -201,12 +203,14 @@ export function SettingsView(props: {
       api.getOcrConfig().catch(() => null),
       api.getAppDataSummary().catch(() => null),
       api.hasDemoData().catch(() => false),
-    ]).then(([appSet, ocr, summary, demo]) => {
+      getVersion().catch(() => "0.1.0"),
+    ]).then(([appSet, ocr, summary, demo, ver]) => {
       if (!active) return;
       setSettings(appSet);
       if (ocr) setOcrConfig(ocr);
       if (summary) setDataSummary(summary);
       setHasDemo(demo);
+      if (ver) setAppVersion(ver);
     });
     return () => {
       active = false;
@@ -421,7 +425,7 @@ export function SettingsView(props: {
                   Software Updates
                 </h2>
                 <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-700 text-[10px] font-mono font-semibold text-zinc-300">
-                  v0.1.0
+                  v{appVersion}
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400 mt-0.5">
@@ -522,7 +526,7 @@ export function SettingsView(props: {
             <Info className="h-4 w-4 shrink-0 text-sky-400" />
             <span>
               {updateResult.message ||
-                "No published GitLab releases found yet. Tag and publish a release on GitLab to enable live updates."}
+                "No published GitHub releases found yet. Tag and publish a release on GitHub to enable live updates."}
             </span>
           </div>
         )}
