@@ -16,7 +16,7 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parent.parent
 TAURI_CONF = ROOT / "src-tauri" / "tauri.conf.json"
 NSIS_DIR = ROOT / "src-tauri" / "target" / "release" / "bundle" / "nsis"
-DEFAULT_REPO_URL = "https://gitlab.com/korefury/wardogsecontracker"
+DEFAULT_REPO_URL = "https://github.com/TheOogieBoogie/WardogsEconTracker"
 
 
 def main():
@@ -40,7 +40,7 @@ def main():
     installer_name = sig_path.name[:-4]  # strip .sig
     signature = sig_path.read_text(encoding="utf-8").strip()
 
-    download_url = f"{args.repo_url.rstrip('/')}/-/releases/v{version}/downloads/{quote(installer_name)}"
+    download_url = f"{args.repo_url.rstrip('/')}/releases/download/v{version}/{quote(installer_name)}"
 
     manifest = {
         "version": version,

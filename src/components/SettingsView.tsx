@@ -425,9 +425,9 @@ export function SettingsView(props: {
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400 mt-0.5">
-                GitLab Releases source:{" "}
+                GitHub Releases source:{" "}
                 <span className="font-mono text-zinc-300">
-                  gitlab.com/korefury/wardogsecontracker
+                  github.com/TheOogieBoogie/WardogsEconTracker
                 </span>
               </p>
             </div>

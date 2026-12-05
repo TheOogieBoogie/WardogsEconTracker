@@ -46,6 +46,8 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
     "targets": "all",
     "icon": [
       "icons/32x32.png",
@@ -57,7 +59,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://gitlab.com/korefury/wardogsecontracker/-/releases/permalink/latest/downloads/latest.json"
+        "https://github.com/TheOogieBoogie/WardogsEconTracker/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI5RkNFOUUzMjYxNjQ3REUKUldUZVJ4WW00K244S2I0YXlpV0xJVUFuR05XL1NHU2RxbDVsMWYvekkzTDdMSUd5dHQrTkZDZnUK"
     }

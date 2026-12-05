@@ -43,7 +43,7 @@ export async function checkForAppUpdate(): Promise<UpdateCheckResult> {
       return {
         status: "no_releases",
         message:
-          "No published GitLab releases found yet. Tag and publish a release on GitLab to enable live updates.",
+          "No published GitHub releases found yet. Tag and publish a release on GitHub to enable live auto-updates.",
       };
     }
     return {
