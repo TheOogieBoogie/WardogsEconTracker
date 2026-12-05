@@ -1,0 +1,65 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WARDOGS Economy Tracker",
+  "version": "0.1.0",
+  "identifier": "com.wardogs.econtracker",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "WARDOGS Economy Tracker",
+        "width": 1380,
+        "height": 880,
+        "minWidth": 1024,
+        "minHeight": 700,
+        "resizable": true,
+        "url": "index.html"
+      },
+      {
+        "label": "overlay",
+        "title": "WARDOGS Live HUD",
+        "width": 380,
+        "height": 156,
+        "x": 24,
+        "y": 24,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "visible": false,
+        "url": "index.html#overlay"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://gitlab.com/korefury/wardogsecontracker/-/releases/permalink/latest/downloads/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI5RkNFOUUzMjYxNjQ3REUKUldUZVJ4WW00K244S2I0YXlpV0xJVUFuR05XL1NHU2RxbDVsMWYvekkzTDdMSUd5dHQrTkZDZnUK"
+    }
+  }
+}

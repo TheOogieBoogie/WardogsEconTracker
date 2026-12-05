@@ -1,0 +1,54 @@
+stages:
+  - build
+  - release
+
+# Triggered automatically when pushing a version tag like `v0.2.0`.
+# Requires a Windows GitLab Runner (or SaaS windows runner) and protected CI variable:
+#   TAURI_SIGNING_PRIVATE_KEY  (contents of ~/.tauri/wardogs-econ-tracker.key)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  (optional, empty if generated without password)
+build_windows_release:
+  stage: build
+  tags:
+    - windows
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/'
+  script:
+    - npm ci
+    - npm run tauri build
+    - python scripts/generate-latest-json.py --repo-url "$CI_PROJECT_URL" --notes "Release $CI_COMMIT_TAG"
+  artifacts:
+    expire_in: 7 days
+    paths:
+      - src-tauri/target/release/bundle/nsis/*.exe
+      - src-tauri/target/release/bundle/nsis/*.exe.sig
+      - src-tauri/target/release/bundle/msi/*.msi
+      - src-tauri/target/release/bundle/latest.json
+
+publish_gitlab_release:
+  stage: release
+  image: registry.gitlab.com/gitlab-org/release-cli:latest
+  needs:
+    - job: build_windows_release
+      artifacts: true
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+/'
+  script:
+    - |
+      PKG_BASE="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/wardogs-econ-tracker/${CI_COMMIT_TAG}"
+      INSTALLER=$(ls src-tauri/target/release/bundle/nsis/*.exe | head -n 1)
+      INSTALLER_NAME=$(basename "$INSTALLER")
+      SIG_FILE="${INSTALLER}.sig"
+      SIG_NAME=$(basename "$SIG_FILE")
+      LATEST_JSON="src-tauri/target/release/bundle/latest.json"
+
+      curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "$INSTALLER" "${PKG_BASE}/${INSTALLER_NAME}"
+      curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "$SIG_FILE" "${PKG_BASE}/${SIG_NAME}"
+      curl --fail --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file "$LATEST_JSON" "${PKG_BASE}/latest.json"
+
+      release-cli create \
+        --name "WARDOGS Economy Tracker ${CI_COMMIT_TAG}" \
+        --tag-name "${CI_COMMIT_TAG}" \
+        --description "Automated signed Windows release for ${CI_COMMIT_TAG}." \
+        --assets-link "{\"name\":\"${INSTALLER_NAME}\",\"url\":\"${PKG_BASE}/${INSTALLER_NAME}\",\"filepath\":\"/${INSTALLER_NAME}\"}" \
+        --assets-link "{\"name\":\"${SIG_NAME}\",\"url\":\"${PKG_BASE}/${SIG_NAME}\",\"filepath\":\"/${SIG_NAME}\"}" \
+        --assets-link "{\"name\":\"latest.json\",\"url\":\"${PKG_BASE}/latest.json\",\"filepath\":\"/latest.json\"}"

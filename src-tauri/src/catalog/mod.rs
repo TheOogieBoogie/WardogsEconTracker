@@ -1,0 +1,871 @@
+use crate::db::{CatalogItem, Database, RewardRates};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub const WARDOGS_DATA_BASE: &str = "https://warpuppies.github.io/wardogs-data/v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogStatus {
+    pub game_build: Option<String>,
+    pub synced_at: Option<String>,
+    pub item_count: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct IndexJson {
+    #[serde(rename = "gameBuild")]
+    game_build: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ItemsEnvelope {
+    items: Vec<RawItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawItem {
+    id: String,
+    name: Option<String>,
+    subtitle: Option<String>,
+    description: Option<String>,
+    icon: Option<String>,
+    tags: Option<Vec<String>>,
+    weight: Option<f64>,
+    durability: Option<f64>,
+    #[serde(rename = "maxStack")]
+    max_stack: Option<i64>,
+    grid: Option<Vec<i64>>,
+    #[serde(default)]
+    developer: Option<bool>,
+    unlock: Option<RawUnlock>,
+    vendor: Option<Vec<RawVendor>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawUnlock {
+    role: Option<String>,
+    level: Option<i64>,
+    cost: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum CategoriesField {
+    List(Vec<String>),
+    Single(String),
+}
+
+impl CategoriesField {
+    fn as_joined_string(&self) -> String {
+        match self {
+            CategoriesField::List(v) => v.join(" "),
+            CategoriesField::Single(s) => s.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawVendor {
+    price: Option<f64>,
+    categories: Option<CategoriesField>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WeaponsEnvelope {
+    weapons: Vec<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EquipmentEnvelope {
+    armor: Option<Vec<Value>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VehiclesEnvelope {
+    vehicles: Vec<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AttachmentsEnvelope {
+    attachments: Vec<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AmmoEnvelope {
+    projectiles: Vec<Value>,
+}
+
+fn insert_if_present(
+    map: &mut serde_json::Map<String, Value>,
+    dest_key: &str,
+    val: Option<&Value>,
+) {
+    if let Some(v) = val {
+        if !v.is_null() {
+            map.insert(dest_key.to_string(), v.clone());
+        }
+    }
+}
+
+pub fn get_catalog_status(db: &Database) -> Result<CatalogStatus, String> {
+    Ok(CatalogStatus {
+        game_build: db.get_meta("catalog_game_build")?,
+        synced_at: db.get_meta("catalog_synced_at")?,
+        item_count: db.count_catalog_items()?,
+    })
+}
+
+pub fn parse_catalog_payloads(
+    items_json: &str,
+    weapons_json: &str,
+    equipment_json: &str,
+    vehicles_json: &str,
+) -> Result<Vec<CatalogItem>, String> {
+    parse_catalog_payloads_enriched(
+        items_json,
+        weapons_json,
+        equipment_json,
+        vehicles_json,
+        "",
+        "",
+    )
+}
+
+pub fn parse_catalog_payloads_enriched(
+    items_json: &str,
+    weapons_json: &str,
+    equipment_json: &str,
+    vehicles_json: &str,
+    ammo_json: &str,
+    attachments_json: &str,
+) -> Result<Vec<CatalogItem>, String> {
+    let items_env: ItemsEnvelope =
+        serde_json::from_str(items_json).map_err(|e| format!("Failed parsing items.json: {e}"))?;
+
+    let mut weapon_map: HashMap<String, Value> = HashMap::new();
+    if let Ok(we) = serde_json::from_str::<WeaponsEnvelope>(weapons_json) {
+        for w in we.weapons {
+            if let Some(id) = w.get("id").and_then(|v| v.as_str()) {
+                weapon_map.insert(id.to_string(), w);
+            }
+        }
+    }
+
+    let mut armor_map: HashMap<String, Value> = HashMap::new();
+    if let Ok(eq) = serde_json::from_str::<EquipmentEnvelope>(equipment_json) {
+        if let Some(armors) = eq.armor {
+            for a in armors {
+                if let Some(id) = a.get("id").and_then(|v| v.as_str()) {
+                    armor_map.insert(id.to_string(), a);
+                }
+            }
+        }
+    }
+
+    let mut attachment_map: HashMap<String, Value> = HashMap::new();
+    if let Ok(att_env) = serde_json::from_str::<AttachmentsEnvelope>(attachments_json) {
+        for att in att_env.attachments {
+            if let Some(id) = att.get("id").and_then(|v| v.as_str()) {
+                attachment_map.insert(id.to_string(), att);
+            }
+        }
+    }
+
+    let mut ammo_map: HashMap<String, Value> = HashMap::new();
+    if let Ok(ammo_env) = serde_json::from_str::<AmmoEnvelope>(ammo_json) {
+        for proj in ammo_env.projectiles {
+            if let Some(items_arr) = proj.get("items").and_then(|v| v.as_array()) {
+                for item_id_val in items_arr {
+                    if let Some(item_id) = item_id_val.as_str() {
+                        ammo_map.insert(item_id.to_string(), proj.clone());
+                    }
+                }
+            }
+            if let Some(id) = proj.get("id").and_then(|v| v.as_str()) {
+                ammo_map.insert(id.to_string(), proj);
+            }
+        }
+    }
+
+    let mut out: Vec<CatalogItem> = Vec::with_capacity(items_env.items.len() + 64);
+    let mut seen_ids = std::collections::HashSet::new();
+
+    for raw in items_env.items {
+        if raw.developer == Some(true) {
+            continue;
+        }
+
+        let name = raw
+            .name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| raw.id.clone());
+
+        let tags = raw.tags.unwrap_or_default();
+        let vendor_entry = raw.vendor.as_ref().and_then(|v| {
+            v.iter()
+                .find(|entry| entry.price.unwrap_or(0.0) > 0.0)
+                .or_else(|| v.first())
+        });
+        let price = vendor_entry
+            .and_then(|v| v.price)
+            .map(|p| p.round() as i64)
+            .unwrap_or(0);
+        let vendor_cats = vendor_entry
+            .and_then(|v| v.categories.as_ref())
+            .map(|c| c.as_joined_string())
+            .unwrap_or_default();
+
+        let (category, slot) = classify_item(
+            &raw.id,
+            raw.subtitle.as_deref(),
+            &vendor_cats,
+            &tags,
+            weapon_map.contains_key(&raw.id),
+            armor_map.contains_key(&raw.id),
+        );
+
+        let mut stats_map = serde_json::Map::new();
+        if let Some(desc) = raw.description.filter(|s| !s.trim().is_empty()) {
+            stats_map.insert("description".to_string(), Value::String(desc));
+        }
+        if let Some(weight) = raw.weight {
+            stats_map.insert("weight".to_string(), serde_json::json!(weight));
+        }
+        if let Some(durability) = raw.durability {
+            stats_map.insert("durability".to_string(), serde_json::json!(durability));
+        }
+        if let Some(max_stack) = raw.max_stack {
+            stats_map.insert("maxStack".to_string(), serde_json::json!(max_stack));
+        }
+        if let Some(grid) = raw.grid {
+            stats_map.insert("grid".to_string(), serde_json::json!(grid));
+        }
+
+        if let Some(w) = weapon_map.get(&raw.id) {
+            for key in [
+                "rpm",
+                "calibers",
+                "muzzleVelocity",
+                "effectiveRange",
+                "fireModes",
+                "adsTime",
+                "accuracy",
+                "randomDeviation",
+                "meleeDamage",
+                "suppressionMultiplier",
+                "damageFalloff",
+                "zeroing",
+                "roundsPerBurst",
+            ] {
+                insert_if_present(&mut stats_map, key, w.get(key));
+            }
+        }
+
+        if let Some(a) = armor_map.get(&raw.id) {
+            insert_if_present(&mut stats_map, "slot", a.get("slot"));
+            insert_if_present(&mut stats_map, "armorDurability", a.get("durability"));
+            insert_if_present(&mut stats_map, "modifiers", a.get("modifiers"));
+            insert_if_present(&mut stats_map, "coveredLocations", a.get("coveredLocations"));
+            insert_if_present(&mut stats_map, "stages", a.get("stages"));
+        }
+
+        if let Some(att) = attachment_map.get(&raw.id) {
+            insert_if_present(&mut stats_map, "attachmentType", att.get("type"));
+            insert_if_present(&mut stats_map, "modifiers", att.get("modifiers"));
+            insert_if_present(
+                &mut stats_map,
+                "characterModifiers",
+                att.get("characterModifiers"),
+            );
+        }
+
+        if let Some(ammo) = ammo_map.get(&raw.id) {
+            for key in [
+                "damage",
+                "damageType",
+                "massKg",
+                "diameterMm",
+                "lengthMm",
+                "typicalSpeed",
+                "penetration",
+                "explosive",
+                "suppression",
+            ] {
+                insert_if_present(&mut stats_map, key, ammo.get(key));
+            }
+        }
+
+        let stats = Value::Object(stats_map);
+
+        let (unlock_role, unlock_level, unlock_cost) = match raw.unlock {
+            Some(u) => (u.role, u.level, u.cost),
+            None => (None, None, None),
+        };
+
+        seen_ids.insert(raw.id.clone());
+        out.push(CatalogItem {
+            id: raw.id,
+            name,
+            category,
+            slot,
+            subtitle: raw.subtitle,
+            price,
+            unlock_role,
+            unlock_level,
+            unlock_cost,
+            icon_path: raw.icon,
+            tags,
+            stats,
+        });
+    }
+
+    // Add vehicles from vehicles.json if not already present
+    if let Ok(ve) = serde_json::from_str::<VehiclesEnvelope>(vehicles_json) {
+        for v in ve.vehicles {
+            let id = match v.get("id").and_then(|s| s.as_str()) {
+                Some(s) => s.to_string(),
+                None => continue,
+            };
+            if seen_ids.contains(&id) {
+                continue;
+            }
+            let name = v
+                .get("name")
+                .and_then(|s| s.as_str())
+                .unwrap_or(&id)
+                .to_string();
+            let price = v
+                .get("price")
+                .or_else(|| v.get("cost"))
+                .and_then(|p| p.as_i64())
+                .unwrap_or(0);
+
+            let mut veh_stats = serde_json::Map::new();
+            for key in [
+                "seats",
+                "maxSpeed",
+                "weapons",
+                "health",
+                "maxFuel",
+                "fuelEconomy",
+                "kmPerLiter",
+                "mass",
+                "counterMeasures",
+                "destroyedExplosion",
+            ] {
+                insert_if_present(&mut veh_stats, key, v.get(key));
+            }
+            let stats = Value::Object(veh_stats);
+
+            let first_icon = v
+                .get("weaponIcons")
+                .and_then(|m| m.as_object())
+                .and_then(|obj| obj.values().next())
+                .and_then(|val| val.as_str())
+                .map(str::to_string);
+
+            out.push(CatalogItem {
+                id,
+                name,
+                category: "vehicle".into(),
+                slot: "Vehicle".into(),
+                subtitle: Some("Vehicle".into()),
+                price,
+                unlock_role: None,
+                unlock_level: None,
+                unlock_cost: None,
+                icon_path: first_icon,
+                tags: vec!["Vehicle".into()],
+                stats,
+            });
+        }
+    }
+
+    Ok(out)
+}
+
+fn classify_item(
+    id: &str,
+    subtitle: Option<&str>,
+    vendor_cats: &str,
+    tags: &[String],
+    is_weapon: bool,
+    is_armor: bool,
+) -> (String, String) {
+    let sub_l = subtitle.unwrap_or("").to_lowercase();
+    let vc_l = vendor_cats.to_lowercase();
+    let tags_joined = tags.join(" ").to_lowercase();
+
+    if is_weapon || vc_l.contains("vendor.category.weapon") {
+        let slot = if sub_l.contains("pistol") || sub_l.contains("sidearm") || tags_joined.contains("sidearm") {
+            "Secondary"
+        } else if sub_l.contains("launcher") || tags_joined.contains("launcher") {
+            "Launcher"
+        } else {
+            "Primary"
+        };
+        return ("weapon".into(), slot.into());
+    }
+
+    if is_armor || vc_l.contains("armor") || tags_joined.contains("item.armor") || sub_l.contains("armor") {
+        return ("armor".into(), "Armor".into());
+    }
+
+    if vc_l.contains("attachment") || tags_joined.contains("item.attachment") || sub_l.contains("optic") || sub_l.contains("sight") {
+        let slot = if tags_joined.contains("sight") || sub_l.contains("optic") || sub_l.contains("scope") {
+            "Sight"
+        } else if tags_joined.contains("magazine") || sub_l.contains("mag") {
+            "Magazine"
+        } else if tags_joined.contains("muzzle") || tags_joined.contains("suppressor") {
+            "Muzzle"
+        } else if tags_joined.contains("barrel") {
+            "Barrel"
+        } else if tags_joined.contains("grip") || tags_joined.contains("underbarrel") {
+            "Underbarrel"
+        } else {
+            "Attachment"
+        };
+        return ("attachment".into(), slot.into());
+    }
+
+    if vc_l.contains("ammo") || tags_joined.contains("item.ammo") || sub_l.contains("ammunition") {
+        return ("ammo".into(), "Ammo".into());
+    }
+
+    if vc_l.contains("medical") || tags_joined.contains("medical") || sub_l.contains("medical") || id.to_lowercase().contains("med") {
+        return ("medical".into(), "Medical".into());
+    }
+
+    if vc_l.contains("throwable") || vc_l.contains("grenade") || tags_joined.contains("grenade") || tags_joined.contains("throwable") || sub_l.contains("grenade") {
+        return ("throwable".into(), "Throwable".into());
+    }
+
+    if vc_l.contains("vehicle") {
+        return ("vehicle".into(), "Vehicle".into());
+    }
+
+    ("utility".into(), "Utility".into())
+}
+
+fn extract_reward_modifier(entry: &Value, key: &str) -> Option<f64> {
+    if let Some(mods) = entry.get("modifiers") {
+        if let Some(obj) = mods.as_object() {
+            if let Some(v) = obj.get(key).and_then(Value::as_f64) {
+                return Some(v);
+            }
+            for (k, v) in obj {
+                if k.eq_ignore_ascii_case(key) {
+                    if let Some(val) = v.as_f64() {
+                        return Some(val);
+                    }
+                }
+            }
+        } else if let Some(arr) = mods.as_array() {
+            for item in arr {
+                let name = item
+                    .get("id")
+                    .or_else(|| item.get("name"))
+                    .or_else(|| item.get("key"))
+                    .or_else(|| item.get("tag"))
+                    .and_then(Value::as_str);
+                if name.is_some_and(|n| n.eq_ignore_ascii_case(key) || n.ends_with(key)) {
+                    if let Some(val) = item
+                        .get("value")
+                        .or_else(|| item.get("multiplier"))
+                        .or_else(|| item.get("modifier"))
+                        .and_then(Value::as_f64)
+                    {
+                        return Some(val);
+                    }
+                }
+            }
+        }
+    }
+
+    entry.get(key).and_then(Value::as_f64)
+}
+
+pub fn parse_reward_rates(rewards_json: &str) -> RewardRates {
+    let mut rates = RewardRates::default();
+    let Ok(root) = serde_json::from_str::<Value>(rewards_json) else {
+        return rates;
+    };
+    let Some(rewards) = root.get("rewards").and_then(Value::as_array) else {
+        return rates;
+    };
+
+    for entry in rewards {
+        let resource = entry
+            .get("resource")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if resource != "Cash" {
+            continue;
+        }
+        let action = entry
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let context = entry
+            .get("context")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let Some(base) = entry.get("base").and_then(Value::as_f64) else {
+            continue;
+        };
+
+        match action {
+            "PlayerKill" if context == "DefaultReward" => {
+                rates.kill_base = base.round() as i64;
+                if let Some(m_cz) = extract_reward_modifier(entry, "ModifierCZ") {
+                    rates.kill_cz = (base * m_cz).round() as i64;
+                }
+                if let Some(m_hz) = extract_reward_modifier(entry, "ModifierHZ") {
+                    rates.kill_hz = (base * m_hz).round() as i64;
+                }
+            }
+            "Revive"
+                if context == "Id.Item.Resuscitator" || context == "Id.Item.Defibrillator" =>
+            {
+                rates.revive_base = base.round() as i64;
+                if let Some(m_cz) = extract_reward_modifier(entry, "ModifierCZ") {
+                    rates.revive_cz = (base * m_cz).round() as i64;
+                }
+                if let Some(m_hz) = extract_reward_modifier(entry, "ModifierHZ") {
+                    rates.revive_hz = (base * m_hz).round() as i64;
+                }
+            }
+            "ControlZoneReward" => {
+                if context.ends_with("ControlZoneOwned") {
+                    rates.cz_tick = base.round() as i64;
+                } else if context.ends_with("HotzoneOwned") {
+                    rates.hz_tick = base.round() as i64;
+                }
+            }
+            "VehicleTransport" if context == "Vehicle.Transported" => {
+                rates.transport_drop = base.round() as i64;
+            }
+            _ => {}
+        }
+    }
+
+    rates
+}
+
+pub async fn sync_catalog_from_remote(
+    force: bool,
+) -> Result<(String, Vec<CatalogItem>, RewardRates), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("WardogsEconTracker/0.1")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let index_url = format!("{WARDOGS_DATA_BASE}/index.json");
+    let idx: IndexJson = client
+        .get(&index_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach wardogs-data: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("wardogs-data HTTP error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid index.json: {e}"))?;
+
+    let game_build = idx.game_build.unwrap_or_else(|| "unknown".into());
+    let _ = force;
+
+    let (items_res, weapons_res, equip_res, veh_res, rewards_res, ammo_res, attachments_res) = tokio::join!(
+        client.get(format!("{WARDOGS_DATA_BASE}/items.json")).send(),
+        client.get(format!("{WARDOGS_DATA_BASE}/weapons.json")).send(),
+        client.get(format!("{WARDOGS_DATA_BASE}/equipment.json")).send(),
+        client.get(format!("{WARDOGS_DATA_BASE}/vehicles.json")).send(),
+        client.get(format!("{WARDOGS_DATA_BASE}/rewards.json")).send(),
+        client.get(format!("{WARDOGS_DATA_BASE}/ammo.json")).send(),
+        client.get(format!("{WARDOGS_DATA_BASE}/attachments.json")).send(),
+    );
+
+    let items_txt = items_res
+        .map_err(|e| format!("items.json fetch failed: {e}"))?
+        .text()
+        .await
+        .map_err(|e| e.to_string())?;
+    let weapons_txt = match weapons_res {
+        Ok(r) => r.text().await.unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let equip_txt = match equip_res {
+        Ok(r) => r.text().await.unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let veh_txt = match veh_res {
+        Ok(r) => r.text().await.unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let rewards_txt = match rewards_res {
+        Ok(r) => r.text().await.unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let ammo_txt = match ammo_res {
+        Ok(r) => r.text().await.unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let attachments_txt = match attachments_res {
+        Ok(r) => r.text().await.unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+
+    let items = parse_catalog_payloads_enriched(
+        &items_txt,
+        &weapons_txt,
+        &equip_txt,
+        &veh_txt,
+        &ammo_txt,
+        &attachments_txt,
+    )?;
+    let reward_rates = parse_reward_rates(&rewards_txt);
+    Ok((game_build, items, reward_rates))
+}
+
+pub fn store_synced_catalog(
+    db: &mut Database,
+    game_build: &str,
+    items: &[CatalogItem],
+) -> Result<CatalogStatus, String> {
+    let count = db.replace_catalog_items(items)? as i64;
+    let now = Utc::now().to_rfc3339();
+    db.set_meta("catalog_game_build", game_build)?;
+    db.set_meta("catalog_synced_at", &now)?;
+    Ok(CatalogStatus {
+        game_build: Some(game_build.to_string()),
+        synced_at: Some(now),
+        item_count: count,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_wardogs_data_sample() {
+        let items = r#"{
+            "items": [
+                {
+                    "id": "Id.Item.10xScopeMoa",
+                    "name": "6-10x Scope MOA",
+                    "subtitle": "Optic",
+                    "tags": ["Item.Attachment.Sight.Long"],
+                    "unlock": {"role": "Recon", "level": 19, "cost": 45000},
+                    "vendor": [{"price": 1050.0, "categories": ["Vendor.Category.Attachment"]}]
+                },
+                {
+                    "id": "Id.Item.A91",
+                    "name": "A-91",
+                    "subtitle": "Assault Rifle",
+                    "tags": ["Item.Weapon"],
+                    "vendor": [{"price": 1800, "categories": "Vendor.Category.Weapon"}]
+                },
+                {
+                    "id": "Id.Item.DevTest",
+                    "name": "Internal Dev Gun",
+                    "developer": true,
+                    "vendor": [{"price": 1, "categories": ["Vendor.Category.Weapon"]}]
+                }
+            ]
+        }"#;
+        let weapons = r#"{ "weapons": [{ "id": "Id.Item.A91", "name": "A-91", "rpm": 700, "calibers": ["556mm"] }] }"#;
+        let equip = r#"{ "armor": [] }"#;
+        let vehicles = r#"{ "vehicles": [{ "id": "Vehicle.Havoc", "name": "Havoc", "seats": 2, "maxSpeed": 400 }] }"#;
+
+        let parsed = parse_catalog_payloads(items, weapons, equip, vehicles).unwrap();
+        assert_eq!(parsed.len(), 3);
+
+        let scope = parsed.iter().find(|i| i.id == "Id.Item.10xScopeMoa").unwrap();
+        assert_eq!(scope.category, "attachment");
+        assert_eq!(scope.slot, "Sight");
+        assert_eq!(scope.price, 1050);
+
+        let a91 = parsed.iter().find(|i| i.id == "Id.Item.A91").unwrap();
+        assert_eq!(a91.category, "weapon");
+        assert_eq!(a91.slot, "Primary");
+        assert_eq!(a91.stats["rpm"], 700);
+
+        let havoc = parsed.iter().find(|i| i.id == "Vehicle.Havoc").unwrap();
+        assert_eq!(havoc.category, "vehicle");
+    }
+
+    #[test]
+    fn test_parse_reward_rates() {
+        let json = r#"{
+            "rewards": [
+                {
+                    "resource": "Cash",
+                    "action": "PlayerKill",
+                    "context": "DefaultReward",
+                    "base": 300,
+                    "modifiers": { "ModifierCZ": 4.0, "ModifierHZ": 8.0 }
+                },
+                {
+                    "resource": "Cash",
+                    "action": "Revive",
+                    "context": "Id.Item.Resuscitator",
+                    "base": 900,
+                    "modifiers": { "ModifierCZ": 1.25, "ModifierHZ": 1.5 }
+                },
+                {
+                    "resource": "Cash",
+                    "action": "ControlZoneReward",
+                    "context": "Zone.ControlZoneOwned",
+                    "base": 200
+                },
+                {
+                    "resource": "Cash",
+                    "action": "ControlZoneReward",
+                    "context": "Zone.HotzoneOwned",
+                    "base": 750
+                },
+                {
+                    "resource": "Cash",
+                    "action": "VehicleTransport",
+                    "context": "Vehicle.Transported",
+                    "base": 350
+                },
+                {
+                    "resource": "XP",
+                    "action": "PlayerKill",
+                    "context": "DefaultReward",
+                    "base": 9999
+                }
+            ]
+        }"#;
+
+        let rates = parse_reward_rates(json);
+        assert_eq!(rates.kill_base, 300);
+        assert_eq!(rates.kill_cz, 1200);
+        assert_eq!(rates.kill_hz, 2400);
+        assert_eq!(rates.revive_base, 900);
+        assert_eq!(rates.revive_cz, 1125);
+        assert_eq!(rates.revive_hz, 1350);
+        assert_eq!(rates.cz_tick, 200);
+        assert_eq!(rates.hz_tick, 750);
+        assert_eq!(rates.transport_drop, 350);
+
+        // Malformed JSON falls back gracefully to defaults
+        let fallback = parse_reward_rates("not valid json");
+        let defaults = RewardRates::default();
+        assert_eq!(fallback.kill_base, defaults.kill_base);
+        assert_eq!(fallback.hz_tick, defaults.hz_tick);
+    }
+
+    #[test]
+    fn test_parse_enriched_wiki_stats() {
+        let items = r#"{
+            "items": [
+                {
+                    "id": "Id.Item.M4A1",
+                    "name": "M4A1",
+                    "subtitle": "Assault Rifle",
+                    "description": "Versatile 5.56mm carbine.",
+                    "weight": 3.1,
+                    "durability": 100.0,
+                    "maxStack": 1,
+                    "grid": [4, 2],
+                    "tags": ["Item.Weapon"],
+                    "vendor": [{"price": 1500, "categories": ["Vendor.Category.Weapon"]}]
+                },
+                {
+                    "id": "Id.Item.Suppressor556",
+                    "name": "5.56 Suppressor",
+                    "subtitle": "Muzzle Attachment",
+                    "weight": 0.45,
+                    "tags": ["Item.Attachment.Muzzle"],
+                    "vendor": [{"price": 620, "categories": ["Vendor.Category.Attachment"]}]
+                },
+                {
+                    "id": "Id.Item.Ammo556AP",
+                    "name": "5.56x45mm AP",
+                    "subtitle": "Ammunition",
+                    "maxStack": 60,
+                    "tags": ["Item.Ammo"],
+                    "vendor": [{"price": 120, "categories": ["Vendor.Category.Ammo"]}]
+                }
+            ]
+        }"#;
+        let weapons = r#"{
+            "weapons": [
+                {
+                    "id": "Id.Item.M4A1",
+                    "rpm": 800,
+                    "adsTime": 0.24,
+                    "damageFalloff": [{"range": 50, "multiplier": 1.0}, {"range": 300, "multiplier": 0.65}],
+                    "zeroing": [100, 200, 300]
+                }
+            ]
+        }"#;
+        let equip = r#"{ "armor": [] }"#;
+        let vehicles = r#"{ "vehicles": [] }"#;
+        let attachments = r#"{
+            "attachments": [
+                {
+                    "id": "Id.Item.Suppressor556",
+                    "type": "Muzzle",
+                    "modifiers": { "recoil": -0.15, "muzzleVelocity": 0.05 },
+                    "characterModifiers": { "adsSpeed": -0.04 }
+                }
+            ]
+        }"#;
+        let ammo = r#"{
+            "projectiles": [
+                {
+                    "id": "Proj.556AP",
+                    "items": ["Id.Item.Ammo556AP"],
+                    "damage": 42,
+                    "damageType": "Ballistic",
+                    "penetration": 38.5,
+                    "explosive": { "radius": 0.0, "damage": 0.0 },
+                    "typicalSpeed": 910
+                }
+            ]
+        }"#;
+
+        let parsed =
+            parse_catalog_payloads_enriched(items, weapons, equip, vehicles, ammo, attachments)
+                .unwrap();
+        assert_eq!(parsed.len(), 3);
+
+        let m4 = parsed.iter().find(|i| i.id == "Id.Item.M4A1").unwrap();
+        assert_eq!(m4.stats["description"], "Versatile 5.56mm carbine.");
+        assert_eq!(m4.stats["weight"], 3.1);
+        assert_eq!(m4.stats["adsTime"], 0.24);
+        assert_eq!(m4.stats["damageFalloff"][1]["range"], 300);
+
+        let supp = parsed
+            .iter()
+            .find(|i| i.id == "Id.Item.Suppressor556")
+            .unwrap();
+        assert_eq!(supp.stats["attachmentType"], "Muzzle");
+        assert_eq!(supp.stats["modifiers"]["recoil"], -0.15);
+        assert_eq!(supp.stats["characterModifiers"]["adsSpeed"], -0.04);
+
+        let ap = parsed.iter().find(|i| i.id == "Id.Item.Ammo556AP").unwrap();
+        assert_eq!(ap.stats["damage"], 42);
+        assert_eq!(ap.stats["penetration"], 38.5);
+        assert_eq!(ap.stats["explosive"]["radius"], 0.0);
+        assert_eq!(ap.stats["maxStack"], 60);
+    }
+
+    #[tokio::test]
+    async fn test_live_wardogs_data_sync_parses_all_items() {
+        let (game_build, items, reward_rates) = sync_catalog_from_remote(true).await.unwrap();
+        assert!(!game_build.is_empty());
+        assert!(items.len() > 200, "Expected >200 live items, got {}", items.len());
+        assert!(items.iter().any(|i| i.category == "weapon" && i.price > 0));
+        assert!(items.iter().any(|i| i.category == "attachment" && i.price > 0));
+        assert!(reward_rates.kill_base > 0);
+    }
+}
