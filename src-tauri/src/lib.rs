@@ -449,24 +449,23 @@ fn start_live_capture(app: AppHandle, state: State<'_, AppState>) -> Result<Live
                     continue;
                 }
 
-                // 1. Active gear HUD (weapon / vehicle)
+                // 1. Active gear HUD (weapon / vehicle) — multi-pass sharpened + binarized
                 if let Some(ref roi) = gear_hud_roi {
                     if let Ok(rgba) =
                         capture::capture_rect_rgba(roi.x, roi.y, roi.width, roi.height)
                     {
-                        let (bgra, pw, ph, _) =
-                            capture::preprocess_for_ocr(&rgba, roi.width, roi.height, invert);
-                        if let Ok(raw_text) = capture::run_windows_ocr(&bgra, pw, ph) {
-                            let parsed_gear = capture::parse_hud_gear(&raw_text, &catalog_items);
-                            if let Some(confirmed_gear) = gear_filter.push(parsed_gear) {
-                                if let Some(st) = app_clone.try_state::<AppState>() {
-                                    if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock())
-                                    {
-                                        if let Ok(Some(snap)) =
-                                            tr.apply_ocr_gear(&db, confirmed_gear)
-                                        {
-                                            emit_live_state(&app_clone, &snap);
-                                        }
+                        let (parsed_gear, _) = capture::ocr_hud_gear_best(
+                            &rgba,
+                            roi.width,
+                            roi.height,
+                            invert,
+                            &catalog_items,
+                        );
+                        if let Some(confirmed_gear) = gear_filter.push(parsed_gear) {
+                            if let Some(st) = app_clone.try_state::<AppState>() {
+                                if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
+                                    if let Ok(Some(snap)) = tr.apply_ocr_gear(&db, confirmed_gear) {
+                                        emit_live_state(&app_clone, &snap);
                                     }
                                 }
                             }
@@ -479,44 +478,37 @@ fn start_live_capture(app: AppHandle, state: State<'_, AppState>) -> Result<Live
                     if let Ok(rgba) =
                         capture::capture_rect_rgba(roi.x, roi.y, roi.width, roi.height)
                     {
-                        let (bgra, pw, ph, _) =
-                            capture::preprocess_for_ocr(&rgba, roi.width, roi.height, invert);
-                        if let Ok(raw_text) = capture::run_windows_ocr(&bgra, pw, ph) {
-                            let entries = capture::parse_cash_feed(&raw_text);
-                            let new_entries = feed_diff.diff(&entries);
-                            if let Some(st) = app_clone.try_state::<AppState>() {
-                                if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
-                                    if let Ok(Some(snap)) =
-                                        tr.ingest_ocr_feed(&db, new_entries, entries)
-                                    {
-                                        emit_live_state(&app_clone, &snap);
-                                    }
+                        let (entries, _) =
+                            capture::ocr_cash_feed_best(&rgba, roi.width, roi.height, invert);
+                        let new_entries = feed_diff.diff(&entries);
+                        if let Some(st) = app_clone.try_state::<AppState>() {
+                            if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
+                                if let Ok(Some(snap)) =
+                                    tr.ingest_ocr_feed(&db, new_entries, entries)
+                                {
+                                    emit_live_state(&app_clone, &snap);
                                 }
                             }
                         }
                     }
                 }
 
-                // 3. Bankroll HUD (fuses with pending feed entries + active gear)
+                // 3. Bankroll HUD — 2-of-3 multi-pass consensus (fuses with pending feed + gear)
                 if let Some(ref roi) = cash_roi {
                     if let Ok(rgba) =
                         capture::capture_rect_rgba(roi.x, roi.y, roi.width, roi.height)
                     {
-                        let (bgra, pw, ph, _) =
-                            capture::preprocess_for_ocr(&rgba, roi.width, roi.height, invert);
-                        if let Ok(raw_text) = capture::run_windows_ocr(&bgra, pw, ph) {
-                            let parsed = capture::parse_bankroll_strict(&raw_text);
-                            if let Some(confirmed_cash) = cash_filter.push(parsed) {
-                                if let Some(st) = app_clone.try_state::<AppState>() {
-                                    if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock())
-                                    {
-                                        if let Ok(Some(snap)) = tr.apply_ocr_bankroll(
-                                            &db,
-                                            confirmed_cash,
-                                            raw_text.clone(),
-                                        ) {
-                                            emit_live_state(&app_clone, &snap);
-                                        }
+                        let (parsed, raw_text) =
+                            capture::ocr_bankroll_consensus(&rgba, roi.width, roi.height, invert);
+                        if let Some(confirmed_cash) = cash_filter.push(parsed) {
+                            if let Some(st) = app_clone.try_state::<AppState>() {
+                                if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
+                                    if let Ok(Some(snap)) = tr.apply_ocr_bankroll(
+                                        &db,
+                                        confirmed_cash,
+                                        raw_text.clone(),
+                                    ) {
+                                        emit_live_state(&app_clone, &snap);
                                     }
                                 }
                             }

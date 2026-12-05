@@ -59,6 +59,7 @@ pub struct TrackerEngine {
     pub last_delta_label: Option<String>,
     pending_feed: Vec<(DateTime<Utc>, CashFeedEntry)>,
     last_uncorroborated_ocr_drop: Option<(DateTime<Utc>, String, i64, i64)>,
+    last_uncorroborated_ocr_spike: Option<(DateTime<Utc>, String, i64, i64)>,
 }
 
 impl Default for TrackerEngine {
@@ -106,6 +107,7 @@ impl TrackerEngine {
             last_delta_label: None,
             pending_feed: Vec::new(),
             last_uncorroborated_ocr_drop: None,
+            last_uncorroborated_ocr_spike: None,
         }
     }
 
@@ -637,7 +639,7 @@ impl TrackerEngine {
 
         let now = Utc::now();
 
-        // Snap-back rollback check: recover cleanly from an uncorroborated OCR occlusion dip
+        // Snap-back rollback check (phantom dip): recover cleanly from an uncorroborated OCR occlusion dip
         if new_bankroll > prev && (new_bankroll - prev) >= 2000 {
             if let Some((drop_ts, phantom_event_id, bankroll_before, _drop_delta)) =
                 self.last_uncorroborated_ocr_drop.clone()
@@ -653,6 +655,36 @@ impl TrackerEngine {
                         }
                     }
                     self.last_uncorroborated_ocr_drop = None;
+                    prev = bankroll_before;
+
+                    if new_bankroll - prev == 0 {
+                        self.last_bankroll = Some(new_bankroll);
+                        self.sync_session_bankroll(db, new_bankroll)?;
+                        self.last_delta = None;
+                        self.last_delta_label = None;
+                        return Ok(Some(self.snapshot(db)));
+                    }
+                }
+            }
+        }
+
+        // Snap-back rollback check (phantom spike): recover cleanly from an uncorroborated upward OCR glitch
+        // (e.g., comma misread as '1' turning $15,481 -> $151,481 -> $15,481)
+        if new_bankroll < prev && (prev - new_bankroll) >= 2000 {
+            if let Some((spike_ts, phantom_event_id, bankroll_before, _spike_delta)) =
+                self.last_uncorroborated_ocr_spike.clone()
+            {
+                let tolerance = 3000.max((bankroll_before.abs() * 15) / 100);
+                if (now - spike_ts).num_seconds() <= 90
+                    && (new_bankroll - bankroll_before).abs() <= tolerance
+                {
+                    db.delete_cash_event(&phantom_event_id)?;
+                    if let Some(ref life) = self.current_life {
+                        if let Some(refreshed) = db.get_life(&life.id)? {
+                            self.current_life = Some(refreshed);
+                        }
+                    }
+                    self.last_uncorroborated_ocr_spike = None;
                     prev = bankroll_before;
 
                     if new_bankroll - prev == 0 {
@@ -771,6 +803,11 @@ impl TrackerEngine {
         } else if delta < 0 {
             self.last_uncorroborated_ocr_drop = None;
         }
+        if !matched_from_feed && delta >= 2000 {
+            self.last_uncorroborated_ocr_spike = Some((now, event.id.clone(), prev, delta));
+        } else if delta > 0 {
+            self.last_uncorroborated_ocr_spike = None;
+        }
         Ok(Some(self.snapshot(db)))
     }
 
@@ -787,6 +824,13 @@ impl TrackerEngine {
             .is_some_and(|(_, id, _, _)| id == event_id)
         {
             self.last_uncorroborated_ocr_drop = None;
+        }
+        if self
+            .last_uncorroborated_ocr_spike
+            .as_ref()
+            .is_some_and(|(_, id, _, _)| id == event_id)
+        {
+            self.last_uncorroborated_ocr_spike = None;
         }
 
         if let (Some(ref lid), Some(ref cur)) = (&affected_life, &self.current_life) {
@@ -1292,5 +1336,35 @@ mod tests {
         assert_eq!(snap.recent_events.len(), 1);
         assert_eq!(snap.recent_events[0].delta, -5);
         assert_eq!(snap.recent_events[0].bankroll_after, 29_784);
+    }
+
+    #[test]
+    fn test_phantom_spike_snapback_auto_rollback() {
+        let db = Database::open_in_memory().unwrap();
+        let mut engine = TrackerEngine::new();
+        engine
+            .start_session(&db, Some(15_481), Some("Kavkazi".into()))
+            .unwrap();
+
+        // Simulate uncorroborated OCR comma-as-1 spike ($15,481 -> $151,481)
+        let spike_snap = engine
+            .apply_ocr_bankroll(&db, 151_481, "$151481".into())
+            .unwrap()
+            .expect("spike emits initial snapshot");
+        assert_eq!(spike_snap.last_bankroll, Some(151_481));
+        assert_eq!(spike_snap.recent_events.len(), 1);
+        assert_eq!(spike_snap.recent_events[0].delta, 136_000);
+
+        // Next clean read returns to $15,481 -> auto-rollback phantom spike cleanly
+        let snap = engine
+            .apply_ocr_bankroll(&db, 15_481, "$15,481".into())
+            .unwrap()
+            .expect("snapback emits corrected snapshot");
+
+        let life = snap.current_life.as_ref().unwrap();
+        assert_eq!(life.gross_earnings, 0);
+        assert_eq!(life.resupply_cost, 0);
+        assert_eq!(snap.last_bankroll, Some(15_481));
+        assert!(snap.recent_events.is_empty());
     }
 }

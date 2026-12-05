@@ -546,13 +546,145 @@ pub fn capture_monitor_preview_base64(monitor_index: usize) -> Result<MonitorScr
     })
 }
 
+fn adaptive_ocr_scale(w: u32, h: u32) -> u32 {
+    if h <= 26 && w <= 420 {
+        4
+    } else if h <= 48 {
+        3
+    } else if h <= 96 {
+        2
+    } else {
+        1
+    }
+}
+
+fn extract_hud_value_plane(img: &RgbaImage) -> Vec<u8> {
+    let mut out = Vec::with_capacity((img.width() as usize) * (img.height() as usize));
+    for px in img.pixels() {
+        // HSV Value channel max(R, G, B) keeps bright red/green/amber/white HUD text equally vivid
+        out.push(px[0].max(px[1]).max(px[2]));
+    }
+    out
+}
+
+fn unsharp_mask_3x3(plane: &[u8], w: usize, h: usize) -> Vec<u8> {
+    if w < 3 || h < 3 || plane.len() < w * h {
+        return plane.to_vec();
+    }
+    let mut out = plane.to_vec();
+    for y in 1..(h - 1) {
+        let row = y * w;
+        let up = (y - 1) * w;
+        let dn = (y + 1) * w;
+        for x in 1..(w - 1) {
+            let sum: u32 = plane[up + x - 1] as u32
+                + plane[up + x] as u32
+                + plane[up + x + 1] as u32
+                + plane[row + x - 1] as u32
+                + plane[row + x] as u32
+                + plane[row + x + 1] as u32
+                + plane[dn + x - 1] as u32
+                + plane[dn + x] as u32
+                + plane[dn + x + 1] as u32;
+            let avg = sum as f32 / 9.0;
+            let v = plane[row + x] as f32;
+            let sharpened = (v + 0.65 * (v - avg)).round().clamp(0.0, 255.0) as u8;
+            out[row + x] = sharpened;
+        }
+    }
+    out
+}
+
+fn percentile_bounds(plane: &[u8]) -> (u8, u8) {
+    if plane.is_empty() {
+        return (0, 255);
+    }
+    let mut hist = [0u32; 256];
+    for &v in plane {
+        hist[v as usize] += 1;
+    }
+    let total = plane.len() as u32;
+    let lo_target = (total / 50).max(1); // 2nd percentile
+    let hi_target = total.saturating_sub((total / 50).max(1)); // 98th percentile
+
+    let mut acc = 0u32;
+    let mut lo = 0u8;
+    for (idx, &count) in hist.iter().enumerate() {
+        acc += count;
+        if acc >= lo_target {
+            lo = idx as u8;
+            break;
+        }
+    }
+
+    let mut acc = 0u32;
+    let mut hi = 255u8;
+    for (idx, &count) in hist.iter().enumerate() {
+        acc += count;
+        if acc >= hi_target {
+            hi = idx as u8;
+            break;
+        }
+    }
+
+    if hi <= lo + 8 {
+        let min_v = plane.iter().copied().min().unwrap_or(0);
+        let max_v = plane.iter().copied().max().unwrap_or(255);
+        (min_v, max_v)
+    } else {
+        (lo, hi)
+    }
+}
+
+fn otsu_threshold(plane: &[u8]) -> u8 {
+    if plane.is_empty() {
+        return 140;
+    }
+    let mut hist = [0u64; 256];
+    for &v in plane {
+        hist[v as usize] += 1;
+    }
+    let total = plane.len() as f64;
+    let mut sum_all = 0.0f64;
+    for (i, &c) in hist.iter().enumerate() {
+        sum_all += (i as f64) * (c as f64);
+    }
+
+    let mut sum_b = 0.0f64;
+    let mut w_b = 0.0f64;
+    let mut best_var = -1.0f64;
+    let mut best_t = 140u8;
+
+    for (t, &c) in hist.iter().enumerate() {
+        w_b += c as f64;
+        if w_b <= 0.0 {
+            continue;
+        }
+        let w_f = total - w_b;
+        if w_f <= 0.0 {
+            break;
+        }
+        sum_b += (t as f64) * (c as f64);
+        let m_b = sum_b / w_b;
+        let m_f = (sum_all - sum_b) / w_f;
+        let diff = m_b - m_f;
+        let var_between = w_b * w_f * diff * diff;
+        if var_between > best_var {
+            best_var = var_between;
+            best_t = t as u8;
+        }
+    }
+
+    best_t.clamp(60, 215)
+}
+
 pub fn preprocess_for_ocr(
     rgba: &[u8],
     w: u32,
     h: u32,
     invert_for_light_text: bool,
 ) -> (Vec<u8>, u32, u32, String) {
-    preprocess_for_ocr_scaled(rgba, w, h, invert_for_light_text, 3)
+    preprocess_for_ocr_scaled(rgba, w, h, invert_for_light_text, adaptive_ocr_scale(w, h))
 }
 
 fn preprocess_for_ocr_scaled(
@@ -562,13 +694,27 @@ fn preprocess_for_ocr_scaled(
     invert_for_light_text: bool,
     scale: u32,
 ) -> (Vec<u8>, u32, u32, String) {
+    preprocess_for_ocr_core(rgba, w, h, invert_for_light_text, scale, true)
+}
+
+fn preprocess_for_ocr_core(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+    scale: u32,
+    include_preview: bool,
+) -> (Vec<u8>, u32, u32, String) {
     let required_bytes = (w as usize).saturating_mul(h as usize).saturating_mul(4);
     if w == 0 || h == 0 || rgba.len() < required_bytes {
         let fallback_w = 40u32;
         let fallback_h = 40u32;
         let bgra = vec![255u8; (fallback_w * fallback_h * 4) as usize];
-        let preview = encode_rgba_to_png_base64(bgra.clone(), fallback_w, fallback_h)
-            .unwrap_or_default();
+        let preview = if include_preview {
+            encode_rgba_to_png_base64(bgra.clone(), fallback_w, fallback_h).unwrap_or_default()
+        } else {
+            String::new()
+        };
         return (bgra, fallback_w, fallback_h, preview);
     }
 
@@ -581,29 +727,14 @@ fn preprocess_for_ocr_scaled(
     let upscaled = if effective_scale == 1 {
         src
     } else {
-        resize(&src, scaled_w, scaled_h, FilterType::Triangle)
+        resize(&src, scaled_w, scaled_h, FilterType::CatmullRom)
     };
 
-    let pixel_count = (scaled_w as usize) * (scaled_h as usize);
-    let mut lums = Vec::with_capacity(pixel_count);
-    let mut min_lum: u8 = 255;
-    let mut max_lum: u8 = 0;
+    let raw_plane = extract_hud_value_plane(&upscaled);
+    let lums = unsharp_mask_3x3(&raw_plane, scaled_w as usize, scaled_h as usize);
+    let (lo_lum, hi_lum) = percentile_bounds(&lums);
+    let range = hi_lum.saturating_sub(lo_lum);
 
-    for px in upscaled.pixels() {
-        let r = px[0] as f32;
-        let g = px[1] as f32;
-        let b = px[2] as f32;
-        let lum = (0.299 * r + 0.587 * g + 0.114 * b).round().clamp(0.0, 255.0) as u8;
-        if lum < min_lum {
-            min_lum = lum;
-        }
-        if lum > max_lum {
-            max_lum = lum;
-        }
-        lums.push(lum);
-    }
-
-    let range = max_lum.saturating_sub(min_lum);
     let pad: u32 = 20;
     let out_w = scaled_w + pad * 2;
     let out_h = scaled_h + pad * 2;
@@ -617,7 +748,8 @@ fn preprocess_for_ocr_scaled(
         for x in 0..scaled_w {
             let raw_lum = lums[src_row + (x as usize)];
             let stretched = if range > 0 {
-                (((raw_lum - min_lum) as f32 / range as f32) * 255.0)
+                let clamped = raw_lum.clamp(lo_lum, hi_lum);
+                (((clamped - lo_lum) as f32 / range as f32) * 255.0)
                     .round()
                     .clamp(0.0, 255.0) as u8
             } else {
@@ -638,10 +770,175 @@ fn preprocess_for_ocr_scaled(
     }
 
     // Because R == G == B for grayscale pixels, BGRA and RGBA bytes are identical.
-    let preview_png_base64 =
-        encode_rgba_to_png_base64(bgra.clone(), out_w, out_h).unwrap_or_default();
+    let preview_png_base64 = if include_preview {
+        encode_rgba_to_png_base64(bgra.clone(), out_w, out_h).unwrap_or_default()
+    } else {
+        String::new()
+    };
 
     (bgra, out_w, out_h, preview_png_base64)
+}
+
+fn preprocess_for_ocr_binarized(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+    scale: u32,
+    threshold_bias: i16,
+) -> (Vec<u8>, u32, u32) {
+    let required_bytes = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    if w == 0 || h == 0 || rgba.len() < required_bytes {
+        return (vec![255u8; 40 * 40 * 4], 40, 40);
+    }
+
+    let src = RgbaImage::from_raw(w, h, rgba[..required_bytes].to_vec())
+        .unwrap_or_else(|| RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255])));
+
+    let effective_scale = scale.max(1);
+    let scaled_w = w.saturating_mul(effective_scale);
+    let scaled_h = h.saturating_mul(effective_scale);
+    let upscaled = if effective_scale == 1 {
+        src
+    } else {
+        resize(&src, scaled_w, scaled_h, FilterType::CatmullRom)
+    };
+
+    let raw_plane = extract_hud_value_plane(&upscaled);
+    let lums = unsharp_mask_3x3(&raw_plane, scaled_w as usize, scaled_h as usize);
+    let otsu = otsu_threshold(&lums);
+    let thresh = ((otsu as i16) + threshold_bias).clamp(45, 235) as u8;
+
+    let pad: u32 = 20;
+    let out_w = scaled_w + pad * 2;
+    let out_h = scaled_h + pad * 2;
+    let mut bgra = vec![255u8; (out_w as usize) * (out_h as usize) * 4];
+
+    for y in 0..scaled_h {
+        let src_row = (y as usize) * (scaled_w as usize);
+        let dst_row = ((y + pad) as usize) * (out_w as usize);
+        for x in 0..scaled_w {
+            let val = lums[src_row + (x as usize)];
+            let is_ink = if invert_for_light_text {
+                val >= thresh
+            } else {
+                val <= thresh
+            };
+            let v = if is_ink { 0u8 } else { 255u8 };
+            let dst_idx = (dst_row + (x + pad) as usize) * 4;
+            bgra[dst_idx] = v;
+            bgra[dst_idx + 1] = v;
+            bgra[dst_idx + 2] = v;
+            bgra[dst_idx + 3] = 255;
+        }
+    }
+
+    (bgra, out_w, out_h)
+}
+
+/// Multi-pass consensus OCR for the Bankroll HUD:
+/// Pass 1 (sharpened HSV-Value grayscale) + Pass 2 (Otsu binarized) + optional Pass 3 (high-threshold binarized).
+pub fn ocr_bankroll_consensus(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+) -> (Option<i64>, String) {
+    let scale = adaptive_ocr_scale(w, h);
+
+    let (bgra1, pw1, ph1, _) =
+        preprocess_for_ocr_core(rgba, w, h, invert_for_light_text, scale, false);
+    let raw1 = run_windows_ocr(&bgra1, pw1, ph1).unwrap_or_default();
+    let v1 = parse_bankroll_strict(&raw1);
+
+    let (bgra2, pw2, ph2) =
+        preprocess_for_ocr_binarized(rgba, w, h, invert_for_light_text, scale, 0);
+    let raw2 = run_windows_ocr(&bgra2, pw2, ph2).unwrap_or_default();
+    let v2 = parse_bankroll_strict(&raw2);
+
+    if v1.is_some() && v1 == v2 {
+        return (v1, raw1);
+    }
+
+    let (bgra3, pw3, ph3) =
+        preprocess_for_ocr_binarized(rgba, w, h, invert_for_light_text, scale, 22);
+    let raw3 = run_windows_ocr(&bgra3, pw3, ph3).unwrap_or_default();
+    let v3 = parse_bankroll_strict(&raw3);
+
+    // 2-of-3 majority vote
+    if v1.is_some() && (v1 == v2 || v1 == v3) {
+        return (v1, raw1);
+    }
+    if v2.is_some() && v2 == v3 {
+        return (v2, raw2);
+    }
+
+    // If exactly one pass parsed a `$` value and the other two returned None, accept it;
+    // if passes produced conflicting values with no majority, reject the garbled frame.
+    let some_passes: Vec<(i64, &str)> = [(v1, raw1.as_str()), (v2, raw2.as_str()), (v3, raw3.as_str())]
+        .into_iter()
+        .filter_map(|(v, r)| v.map(|val| (val, r)))
+        .collect();
+    if some_passes.len() == 1 {
+        return (Some(some_passes[0].0), some_passes[0].1.to_string());
+    }
+
+    (None, raw1)
+}
+
+/// Multi-pass OCR for the Balance Change Feed (HSV-Value sharpened grayscale + Otsu binarized fallback).
+pub fn ocr_cash_feed_best(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+) -> (Vec<CashFeedEntry>, String) {
+    let scale = adaptive_ocr_scale(w, h);
+    let (bgra1, pw1, ph1, _) =
+        preprocess_for_ocr_core(rgba, w, h, invert_for_light_text, scale, false);
+    let raw1 = run_windows_ocr(&bgra1, pw1, ph1).unwrap_or_default();
+    let entries1 = parse_cash_feed(&raw1);
+    if !entries1.is_empty() {
+        return (entries1, raw1);
+    }
+
+    let (bgra2, pw2, ph2) =
+        preprocess_for_ocr_binarized(rgba, w, h, invert_for_light_text, scale, 0);
+    let raw2 = run_windows_ocr(&bgra2, pw2, ph2).unwrap_or_default();
+    let entries2 = parse_cash_feed(&raw2);
+    if !entries2.is_empty() {
+        (entries2, raw2)
+    } else {
+        (entries1, raw1)
+    }
+}
+
+/// Multi-pass OCR for the Active Weapon/Vehicle HUD (sharpened grayscale + Otsu binarized fallback).
+pub fn ocr_hud_gear_best(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+    catalog: &[CatalogItem],
+) -> (Option<DetectedHudGear>, String) {
+    let scale = adaptive_ocr_scale(w, h);
+    let (bgra1, pw1, ph1, _) =
+        preprocess_for_ocr_core(rgba, w, h, invert_for_light_text, scale, false);
+    let raw1 = run_windows_ocr(&bgra1, pw1, ph1).unwrap_or_default();
+    let g1 = parse_hud_gear(&raw1, catalog);
+    if g1.is_some() {
+        return (g1, raw1);
+    }
+
+    let (bgra2, pw2, ph2) =
+        preprocess_for_ocr_binarized(rgba, w, h, invert_for_light_text, scale, 0);
+    let raw2 = run_windows_ocr(&bgra2, pw2, ph2).unwrap_or_default();
+    let g2 = parse_hud_gear(&raw2, catalog);
+    if g2.is_some() {
+        (g2, raw2)
+    } else {
+        (None, raw1)
+    }
 }
 
 pub fn run_windows_ocr(bgra: &[u8], w: u32, h: u32) -> Result<String, String> {
@@ -656,11 +953,16 @@ pub fn test_ocr_on_roi(
     let rgba = capture_rect_rgba(roi.x, roi.y, roi.width, roi.height)?;
     let (bgra, out_w, out_h, preview_png_base64) =
         preprocess_for_ocr(&rgba, roi.width, roi.height, invert);
-    let raw_text = run_windows_ocr(&bgra, out_w, out_h)?;
-    let parsed_cash = parse_bankroll_strict(&raw_text);
+    let base_raw = run_windows_ocr(&bgra, out_w, out_h)?;
+    let (parsed_cash, cash_raw) = ocr_bankroll_consensus(&rgba, roi.width, roi.height, invert);
+    let (feed_entries, _) = ocr_cash_feed_best(&rgba, roi.width, roi.height, invert);
+    let (detected_gear, _) = ocr_hud_gear_best(&rgba, roi.width, roi.height, invert, catalog);
+    let raw_text = if !base_raw.trim().is_empty() {
+        base_raw
+    } else {
+        cash_raw
+    };
     let matched_items = match_loadout_items(&raw_text, catalog);
-    let detected_gear = parse_hud_gear(&raw_text, catalog);
-    let feed_entries = parse_cash_feed(&raw_text);
 
     Ok(OcrTestResult {
         raw_text,
@@ -711,11 +1013,16 @@ pub fn test_ocr_on_png_base64(
     let cropped = crop_imm(&img, rx, ry, rw, rh).to_image();
     let (bgra, out_w, out_h, preview_png_base64) =
         preprocess_for_ocr(cropped.as_raw(), rw, rh, invert);
-    let raw_text = run_windows_ocr(&bgra, out_w, out_h)?;
-    let parsed_cash = parse_bankroll_strict(&raw_text);
+    let base_raw = run_windows_ocr(&bgra, out_w, out_h)?;
+    let (parsed_cash, cash_raw) = ocr_bankroll_consensus(cropped.as_raw(), rw, rh, invert);
+    let (feed_entries, _) = ocr_cash_feed_best(cropped.as_raw(), rw, rh, invert);
+    let (detected_gear, _) = ocr_hud_gear_best(cropped.as_raw(), rw, rh, invert, catalog);
+    let raw_text = if !base_raw.trim().is_empty() {
+        base_raw
+    } else {
+        cash_raw
+    };
     let matched_items = match_loadout_items(&raw_text, catalog);
-    let detected_gear = parse_hud_gear(&raw_text, catalog);
-    let feed_entries = parse_cash_feed(&raw_text);
 
     Ok(OcrTestResult {
         raw_text,
@@ -787,6 +1094,47 @@ pub fn scan_loadout_image_base64(
     loadout_vision::scan_loadout_rgba(img.as_raw(), w, h, invert, catalog)
 }
 
+fn is_ocr_digit_like(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, 'O' | 'o' | 'l' | 'I' | '|' | 'S' | 's' | 'B')
+}
+
+/// Stitch thousands groups accidentally split by Windows OCR whitespace after a comma
+/// (e.g. `["$15,", "481"]` -> `["$15,481"]`, `["$1,", "234,", "567"]` -> `["$1,234,567"]`).
+fn stitch_comma_split_tokens(tokens: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        let mut cur = tokens[i].to_string();
+        i += 1;
+        while i < tokens.len() {
+            let next = tokens[i];
+            let cur_has_digit = cur.chars().any(is_ocr_digit_like);
+            let next_trimmed = next.trim_end_matches([',', '.']);
+            let next_is_three_digits =
+                next_trimmed.len() == 3 && next_trimmed.chars().all(is_ocr_digit_like);
+
+            if cur_has_digit && cur.ends_with(',') && next_is_three_digits {
+                cur.push_str(next);
+                i += 1;
+            } else if cur_has_digit
+                && next.starts_with(',')
+                && next[1..].trim_end_matches([',', '.']).len() == 3
+                && next[1..]
+                    .trim_end_matches([',', '.'])
+                    .chars()
+                    .all(is_ocr_digit_like)
+            {
+                cur.push_str(next);
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        out.push(cur);
+    }
+    out
+}
+
 pub fn parse_cash_value(raw_text: &str) -> Option<i64> {
     if raw_text.trim().is_empty() {
         return None;
@@ -801,7 +1149,9 @@ pub fn parse_cash_value(raw_text: &str) -> Option<i64> {
     let mut pos: usize = 0;
 
     for line in raw_text.lines() {
-        let raw_tokens: Vec<&str> = line.split_whitespace().collect();
+        let split_tokens: Vec<&str> = line.split_whitespace().collect();
+        let stitched = stitch_comma_split_tokens(&split_tokens);
+        let raw_tokens: Vec<&str> = stitched.iter().map(String::as_str).collect();
         let mut i = 0;
 
         while i < raw_tokens.len() {
@@ -894,7 +1244,9 @@ pub fn parse_bankroll_strict(raw_text: &str) -> Option<i64> {
     let mut best: Option<i64> = None;
 
     for line in raw_text.lines() {
-        let raw_tokens: Vec<&str> = line.split_whitespace().collect();
+        let split_tokens: Vec<&str> = line.split_whitespace().collect();
+        let stitched = stitch_comma_split_tokens(&split_tokens);
+        let raw_tokens: Vec<&str> = stitched.iter().map(String::as_str).collect();
         let mut i = 0;
 
         while i < raw_tokens.len() {
@@ -1702,7 +2054,9 @@ pub fn parse_cash_feed(raw_text: &str) -> Vec<CashFeedEntry> {
         }
 
         // Split lines that contain multiple inline signed amounts (e.g. "Control Zone Entered +$250 Control Zone Presence +$200")
-        let tokens: Vec<&str> = trimmed_line.split_whitespace().collect();
+        let split_tokens: Vec<&str> = trimmed_line.split_whitespace().collect();
+        let stitched = stitch_comma_split_tokens(&split_tokens);
+        let tokens: Vec<&str> = stitched.iter().map(String::as_str).collect();
         let mut label_buf: Vec<&str> = Vec::new();
         let mut i = 0;
 
@@ -1892,6 +2246,49 @@ mod tests {
             tags: vec![],
             stats: json!({}),
         }
+    }
+
+    #[test]
+    fn test_comma_space_stitching_in_bankroll_and_feed() {
+        assert_eq!(parse_bankroll_strict("$15, 481"), Some(15_481));
+        assert_eq!(parse_bankroll_strict("$ 1, 234, 567"), Some(1_234_567));
+        assert_eq!(parse_bankroll_strict("$15 ,481"), Some(15_481));
+        assert_eq!(parse_cash_value("BANK $15, 481"), Some(15_481));
+
+        let feed = parse_cash_feed("KILL +$1, 200\nVEHICLE REFUELLING -$1, 050");
+        assert_eq!(feed.len(), 2);
+        assert_eq!(feed[0].delta, 1_200);
+        assert_eq!(feed[1].delta, -1_050);
+    }
+
+    #[test]
+    fn test_otsu_and_hsv_value_red_text_preservation() {
+        // 40x20 dark HUD plate (30,30,30) with bright red text band (240,50,50)
+        let w = 40u32;
+        let h = 20u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let is_text = (6..14).contains(&y) && (10..30).contains(&x);
+                if is_text {
+                    rgba[idx] = 240;
+                    rgba[idx + 1] = 50;
+                    rgba[idx + 2] = 50;
+                    rgba[idx + 3] = 255;
+                } else {
+                    rgba[idx] = 30;
+                    rgba[idx + 1] = 30;
+                    rgba[idx + 2] = 30;
+                    rgba[idx + 3] = 255;
+                }
+            }
+        }
+        let (bgra, ow, oh) = preprocess_for_ocr_binarized(&rgba, w, h, true, 2, 0);
+        // Center pixel (inside red text band) must be pure black ink (0); corner must be pure white (255)
+        let center_idx = (((oh / 2) * ow + (ow / 2)) * 4) as usize;
+        assert_eq!(bgra[center_idx], 0, "Red HUD text should binarize to black ink");
+        assert_eq!(bgra[0], 255, "Padding/background should be pure white");
     }
 
     #[test]
