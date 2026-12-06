@@ -15,7 +15,7 @@ import type { SessionDetail, SessionSummary } from "../types/economy";
 import { EventTypeIcon, ItemIcon } from "./ItemIcon";
 
 const EVENT_TYPES = [
-  { value: "kit_buy", label: "Kit Buy" },
+  { value: "kit_buy", label: "Gear Buy" },
   { value: "resupply", label: "Resupply" },
   { value: "vehicle", label: "Vehicle" },
   { value: "earning", label: "Earning" },
@@ -310,7 +310,7 @@ export function HistoryView(props: {
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-zinc-800 bg-zinc-950/60 text-[11px] uppercase tracking-wider text-zinc-400">
                       <tr>
-                        <th className="px-4 py-2.5 font-medium">Kit / Map</th>
+                        <th className="px-4 py-2.5 font-medium">Loadout / Map</th>
                         <th className="px-2.5 py-2.5 text-right font-medium">Dur.</th>
                         <th className="px-2.5 py-2.5 text-right font-medium">Upfront</th>
                         <th className="px-2.5 py-2.5 text-right font-medium">Resupply</th>
@@ -347,7 +347,18 @@ export function HistoryView(props: {
                             >
                               <td className="px-4 py-2.5">
                                 <div className="font-medium text-zinc-100">
-                                  {life.kit_name}
+                                  {life.kit_name &&
+                                  life.kit_name !== "Custom / Unassigned" &&
+                                  life.kit_name !== "Live Deployment"
+                                    ? life.kit_name
+                                    : life.kit_items?.find(
+                                        (i) => i.category.toLowerCase() === "weapon"
+                                      )?.name ||
+                                      life.kit_items?.find(
+                                        (i) => i.category.toLowerCase() === "vehicle"
+                                      )?.name ||
+                                      life.kit_items?.[0]?.name ||
+                                      "General Deployment"}
                                 </div>
                                 {mapName && (
                                   <div className="text-[10px] text-zinc-500">

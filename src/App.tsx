@@ -107,6 +107,33 @@ export function App() {
     };
   }, []);
 
+  // Intercept all external http(s) links and open them in the native In-App Browser Window
+  useEffect(() => {
+    const handleLinkClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const href = anchor.getAttribute("href");
+      if (!href || (!href.startsWith("https://") && !href.startsWith("http://"))) {
+        return;
+      }
+      ev.preventDefault();
+      let fallbackHost = "Web";
+      try {
+        fallbackHost = new URL(href).hostname;
+      } catch {
+        // Ignore URL parse error
+      }
+      const rawText = (anchor.getAttribute("title") || anchor.textContent || "").trim();
+      const label =
+        rawText.length > 0 && rawText.length <= 64 ? rawText : fallbackHost;
+      void api.openInAppBrowser(href, label).catch(() => {});
+    };
+
+    document.addEventListener("click", handleLinkClick);
+    return () => document.removeEventListener("click", handleLinkClick);
+  }, []);
+
   const handleToggleOverlay = useCallback(async () => {
     try {
       const overlay = await api.toggleOverlay();

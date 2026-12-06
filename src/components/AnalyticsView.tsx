@@ -185,7 +185,7 @@ function expenseEventBadge(eventType: string): { label: string; className: strin
   switch (eventType.toLowerCase()) {
     case "kit_buy":
       return {
-        label: "Kit Buy",
+        label: "Gear Buy",
         className: "border-rose-500/30 bg-rose-500/15 text-rose-300",
       };
     case "resupply":
@@ -457,8 +457,8 @@ export function AnalyticsView(props: {
           </h2>
           <p className="mt-1.5 max-w-md text-sm text-zinc-400">
             Start a live session in the Live Tracker tab or load a realistic sample WARDOGS
-            session to preview kit ROI, K/D vs. profit quadrants, and marginal gear analysis
-            immediately.
+            session to preview loadout &amp; weapon ROI, K/D vs. profit quadrants, and marginal gear
+            analysis immediately.
           </p>
           <button
             type="button"
@@ -570,7 +570,7 @@ export function AnalyticsView(props: {
             <div className="relative overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/80 p-4">
               <div className="absolute inset-x-0 top-0 h-0.5 bg-emerald-400/80" />
               <div className="flex items-center justify-between text-xs text-zinc-400">
-                <span>Best Kit</span>
+                <span>Best Loadout</span>
                 <Trophy className="h-4 w-4 text-emerald-400" />
               </div>
               <div
@@ -589,7 +589,7 @@ export function AnalyticsView(props: {
             <div className="relative overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/80 p-4">
               <div className="absolute inset-x-0 top-0 h-0.5 bg-rose-500/80" />
               <div className="flex items-center justify-between text-xs text-zinc-400">
-                <span>Worst Money Pit</span>
+                <span>Worst Drain</span>
                 <Flame className="h-4 w-4 text-rose-400" />
               </div>
               <div
@@ -667,15 +667,15 @@ export function AnalyticsView(props: {
             </section>
           )}
 
-          {/* Kit Profitability Leaderboard */}
+          {/* Loadout & Weapon Profitability Leaderboard */}
           <section className="rounded-xl border border-zinc-800 bg-zinc-900/80">
             <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
               <div>
                 <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-200">
-                  Kit Profitability Leaderboard
+                  Loadout &amp; Weapon Profitability
                 </h2>
                 <p className="text-xs text-zinc-500">
-                  Click any metric header to re-rank your loadouts.
+                  Click any metric header to re-rank your detected weapons, vehicles, and deployments.
                 </p>
               </div>
               <div className="flex items-center gap-3 text-[11px] text-zinc-400">
@@ -695,7 +695,7 @@ export function AnalyticsView(props: {
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-zinc-800 bg-zinc-950/60 text-[11px] uppercase tracking-wider text-zinc-400">
                   <tr>
-                    <th className="px-4 py-3 font-medium">Kit</th>
+                    <th className="px-4 py-3 font-medium">Loadout / Gear</th>
                     <th className="px-3 py-3 font-medium">Verdict</th>
                     <th className="px-3 py-3 text-right font-medium">
                       <button
@@ -860,7 +860,7 @@ export function AnalyticsView(props: {
                     K/D vs. Avg Profit / Life
                   </h2>
                   <p className="mt-0.5 text-xs text-zinc-500">
-                    Top-right = Printers · Bottom-right = Trap Kits (high K/D, negative cash) ·
+                    Top-right = Printers · Bottom-right = Trap Loadouts (high K/D, negative cash) ·
                     Bottom-left = Money Pits
                   </p>
                 </div>
@@ -919,7 +919,7 @@ export function AnalyticsView(props: {
                       cursor={{ strokeDasharray: "3 3", stroke: "#52525b" }}
                       content={<KdScatterTooltip />}
                     />
-                    <Scatter data={report.kd_vs_profit} name="Kits">
+                    <Scatter data={report.kd_vs_profit} name="Loadouts">
                       {report.kd_vs_profit.map((pt) => (
                         <Cell
                           key={pt.kit_name}
@@ -940,7 +940,7 @@ export function AnalyticsView(props: {
                   Profit &gt; $0
                 </div>
                 <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-1.5">
-                  <span className="font-semibold text-amber-400">Trap Kits:</span> K/D ≥ 1.0 but
+                  <span className="font-semibold text-amber-400">Trap Loadouts:</span> K/D ≥ 1.0 but
                   losing cash
                 </div>
               </div>

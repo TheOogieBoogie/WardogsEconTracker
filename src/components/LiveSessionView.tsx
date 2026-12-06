@@ -51,7 +51,7 @@ interface LiveSessionViewProps {
 
 const EVENT_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: "earning", label: "Earning" },
-  { value: "kit_buy", label: "Kit Buy" },
+  { value: "kit_buy", label: "Gear Buy" },
   { value: "resupply", label: "Resupply" },
   { value: "vehicle", label: "Vehicle" },
   { value: "adjustment", label: "Adjustment" },
@@ -953,7 +953,7 @@ export function LiveSessionView({
         {/* Life Financial Breakdown */}
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
           <div className="rounded-lg bg-zinc-950/70 border border-zinc-800/80 px-3 py-2.5">
-            <div className="text-[11px] text-zinc-500">Upfront Kit</div>
+            <div className="text-[11px] text-zinc-500">Upfront Gear</div>
             <div className="text-base font-mono font-semibold tabular-nums text-zinc-200 mt-0.5">
               {formatCash(life?.upfront_cost ?? 0)}
             </div>

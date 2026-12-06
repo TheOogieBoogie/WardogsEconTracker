@@ -99,10 +99,12 @@ export const api = {
   startLiveCapture: () => invoke<LiveStateSnapshot>("start_live_capture"),
   stopLiveCapture: () => invoke<LiveStateSnapshot>("stop_live_capture"),
 
-  // Overlay
+  // Overlay & In-App Browser
   toggleOverlay: () => invoke<OverlayState>("toggle_overlay"),
   setOverlayLocked: (locked: boolean) => invoke<OverlayState>("set_overlay_locked", { locked }),
   getOverlayState: () => invoke<OverlayState>("get_overlay_state"),
+  openInAppBrowser: (url: string, title?: string | null) =>
+    invoke<void>("open_in_app_browser", { url, title: title ?? null }),
 
   // Analytics & History
   getAnalytics: (includeDemo: boolean, days?: number | null) =>

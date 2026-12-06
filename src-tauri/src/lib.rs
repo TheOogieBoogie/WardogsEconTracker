@@ -652,6 +652,52 @@ fn get_overlay_state(state: State<'_, AppState>) -> Result<OverlayState, String>
     })
 }
 
+#[tauri::command]
+fn open_in_app_browser(
+    app: AppHandle,
+    url: String,
+    title: Option<String>,
+) -> Result<(), String> {
+    let parsed = tauri::Url::parse(&url).map_err(|e| format!("Invalid URL: {e}"))?;
+    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+        return Err("Only http:// and https:// URLs are supported".to_string());
+    }
+
+    let window_title = title
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .map(|t| format!("WARDOGS Browser — {t}"))
+        .unwrap_or_else(|| {
+            format!(
+                "WARDOGS Browser — {}",
+                parsed.host_str().unwrap_or("Web")
+            )
+        });
+
+    if let Some(win) = app.get_webview_window("inapp-browser") {
+        let _ = win.navigate(parsed);
+        let _ = win.set_title(&window_title);
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "inapp-browser",
+        tauri::WebviewUrl::External(parsed),
+    )
+    .title(&window_title)
+    .inner_size(1200.0, 820.0)
+    .min_inner_size(640.0, 480.0)
+    .center()
+    .build()
+    .map_err(|e| format!("Failed to open in-app browser: {e}"))?;
+
+    Ok(())
+}
+
 // ── Analytics & History Commands ─────────────────────────────────────────────
 
 #[tauri::command]
@@ -1008,13 +1054,16 @@ pub fn run() {
                 });
             }
 
-            // Close overlay when main window closes
+            // Close overlay & in-app browser when main window closes
             let app_handle = app.handle().clone();
             if let Some(main_win) = app.get_webview_window("main") {
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { .. } = event {
                         if let Some(ov) = app_handle.get_webview_window("overlay") {
                             let _ = ov.close();
+                        }
+                        if let Some(br) = app_handle.get_webview_window("inapp-browser") {
+                            let _ = br.close();
                         }
                     }
                 });
@@ -1061,6 +1110,7 @@ pub fn run() {
             toggle_overlay,
             set_overlay_locked,
             get_overlay_state,
+            open_in_app_browser,
             get_analytics,
             get_session_history,
             get_session_detail,

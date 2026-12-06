@@ -800,7 +800,7 @@ impl TrackerEngine {
                     .unwrap_or(false);
 
                 if (life_elapsed <= 15 && life_upfront == 0 && spend >= 200) || matches_active_kit {
-                    ("kit_buy".to_string(), "Kit Buy".to_string(), false)
+                    ("kit_buy".to_string(), "Gear Buy".to_string(), false)
                 } else if spend >= 5000 {
                     ("vehicle".to_string(), "Vehicle".to_string(), false)
                 } else {
@@ -948,6 +948,12 @@ impl TrackerEngine {
                         price: gear.price.unwrap_or(0),
                         quantity: 1,
                     });
+                    if life.kit_name.trim().is_empty()
+                        || life.kit_name == "Live Deployment"
+                        || life.kit_name == "Custom / Unassigned"
+                    {
+                        life.kit_name = gear.name.clone();
+                    }
                     db.update_life(life)?;
                 }
             }
@@ -960,7 +966,7 @@ impl TrackerEngine {
         if let Some(ref kit) = self.active_kit {
             (Some(kit.id.clone()), kit.name.clone(), kit.items.clone())
         } else {
-            (None, "Custom / Unassigned".to_string(), Vec::new())
+            (None, "Live Deployment".to_string(), Vec::new())
         }
     }
 

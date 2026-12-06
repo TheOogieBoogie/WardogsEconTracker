@@ -179,13 +179,39 @@ fn format_signed_cash(amount: f64) -> String {
 
 fn friendly_event_type_reason(event_type: &str) -> &'static str {
     match event_type {
-        "kit_buy" => "Kit Buy",
+        "kit_buy" => "Gear Buy",
         "resupply" => "Resupply",
         "vehicle" => "Vehicle",
         "earning" => "Combat & Objectives",
         "adjustment" => "Adjustment",
         _ => "Other",
     }
+}
+
+fn resolve_loadout_label(life: &LifeRecord) -> String {
+    let trimmed = life.kit_name.trim();
+    if !trimmed.is_empty()
+        && trimmed != "Custom / Unassigned"
+        && trimmed != "Live Deployment"
+    {
+        return trimmed.to_string();
+    }
+    if let Some(primary) = life
+        .kit_items
+        .iter()
+        .find(|i| i.category.eq_ignore_ascii_case("weapon"))
+        .or_else(|| {
+            life.kit_items
+                .iter()
+                .find(|i| i.category.eq_ignore_ascii_case("vehicle"))
+        })
+        .or_else(|| life.kit_items.first())
+    {
+        if !primary.name.trim().is_empty() {
+            return primary.name.clone();
+        }
+    }
+    "General Deployment".to_string()
 }
 
 fn extract_event_reason(note: Option<&str>, event_type: &str) -> String {
@@ -568,11 +594,11 @@ pub fn compute_analytics(
         });
     }
 
-    // 1. Group lives by kit_name
+    // 1. Group lives by resolved loadout / primary detected gear
     let mut by_kit: HashMap<String, Vec<&LifeRecord>> = HashMap::new();
     for life in &lives {
         by_kit
-            .entry(life.kit_name.clone())
+            .entry(resolve_loadout_label(life))
             .or_default()
             .push(life);
     }
@@ -664,10 +690,27 @@ pub fn compute_analytics(
         0.0
     };
 
-    let best_kit_name = kit_rankings.first().map(|k| k.kit_name.clone());
-    let best_kit_net = kit_rankings.first().map(|k| k.net_profit).unwrap_or(0);
-    let worst_kit_name = kit_rankings.last().map(|k| k.kit_name.clone());
-    let worst_kit_net = kit_rankings.last().map(|k| k.net_profit).unwrap_or(0);
+    let (best_kit_name, best_kit_net, worst_kit_name, worst_kit_net) = match kit_rankings.len() {
+        0 => (None, 0, None, 0),
+        1 => {
+            let only = &kit_rankings[0];
+            if only.net_profit >= 0 {
+                (Some(only.kit_name.clone()), only.net_profit, None, 0)
+            } else {
+                (None, 0, Some(only.kit_name.clone()), only.net_profit)
+            }
+        }
+        _ => {
+            let best = kit_rankings.first().unwrap();
+            let worst = kit_rankings.last().unwrap();
+            (
+                Some(best.kit_name.clone()),
+                best.net_profit,
+                Some(worst.kit_name.clone()),
+                worst.net_profit,
+            )
+        }
+    };
 
     let overview = OverviewStats {
         total_sessions: session_ids.len() as i64,
@@ -877,7 +920,7 @@ pub fn compute_analytics(
                 "medium"
             };
             let title = if is_trap {
-                format!("Trap Kit: {}", kit.kit_name)
+                format!("Trap Loadout: {}", kit.kit_name)
             } else {
                 format!("Money Pit: {}", kit.kit_name)
             };
@@ -918,7 +961,7 @@ pub fn compute_analytics(
                 kind: "resupply_bleed".to_string(),
                 title: format!("Resupply Bleed: {}", kit.kit_name),
                 detail: format!(
-                    "Avg resupply (${:.0}/life) exceeds 30% of upfront kit cost (${:.0}/life) across {} lives.",
+                    "Avg resupply (${:.0}/life) exceeds 30% of upfront gear cost (${:.0}/life) across {} lives.",
                     kit.resupply_cost_avg, kit.upfront_cost_avg, kit.lives
                 ),
                 cash_impact: -total_resupply,
@@ -1240,5 +1283,33 @@ mod tests {
         assert!((kodiak.upkeep_burn_per_min - 60.0).abs() < 0.01);
         assert!((kodiak.break_even_rate_pct - 100.0).abs() < 0.01);
         assert_eq!(kodiak.verdict, "Printer");
+    }
+
+    #[test]
+    fn test_unassigned_lives_group_by_detected_weapon_and_avoid_duplicate_best_worst() {
+        let db = Database::open_in_memory().unwrap();
+        let session = db.create_session(Some(10_000), false, None).unwrap();
+        let m = db.create_match(&session.id, "Test Map", Some(10_000)).unwrap();
+        let gear = vec![crate::db::KitItemEntry {
+            item_id: "Id.Item.M500".into(),
+            name: "M500".into(),
+            category: "weapon".into(),
+            slot: "Primary".into(),
+            price: 1200,
+            quantity: 1,
+        }];
+        let mut life = db
+            .create_life(&session.id, &m.id, None, "Custom / Unassigned", &gear, 1200)
+            .unwrap();
+        life.gross_earnings = 400;
+        life.deaths = 1;
+        life.is_active = false;
+        db.update_life(&life).unwrap();
+
+        let report = compute_analytics(&db, false, None).unwrap();
+        assert_eq!(report.kit_rankings.len(), 1);
+        assert_eq!(report.kit_rankings[0].kit_name, "M500");
+        assert!(report.overview.best_kit_name.is_none());
+        assert_eq!(report.overview.worst_kit_name.as_deref(), Some("M500"));
     }
 }
