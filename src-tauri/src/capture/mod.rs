@@ -954,12 +954,21 @@ fn ocr_bankroll_scene_text(
     h: u32,
     invert_for_light_text: bool,
 ) -> Result<(Option<i64>, String), String> {
-    let raw_color = scene_ocr::run_scene_ocr_rgba(rgba, w, h)?;
-    let v_color = parse_bankroll_strict(&raw_color);
-    if v_color.is_some() {
-        return Ok((v_color, raw_color));
+    // Pass 1: Fast direct single-line PP-OCRv4 recognition (~5-12ms on tight bankroll box)
+    let raw_direct = scene_ocr::run_scene_ocr_single_line_rgba(rgba, w, h)?;
+    let v_direct = parse_bankroll_strict(&raw_direct);
+    if v_direct.is_some() {
+        return Ok((v_direct, raw_direct));
     }
 
+    // Pass 2: Full DBNet++ text detection + PP-OCRv4 recognition (handles looser boxes)
+    let raw_det = scene_ocr::run_scene_ocr_rgba(rgba, w, h)?;
+    let v_det = parse_bankroll_strict(&raw_det);
+    if v_det.is_some() {
+        return Ok((v_det, raw_det));
+    }
+
+    // Pass 3: Sharpened HSV-Value grayscale fallback
     let scale = adaptive_ocr_scale(w, h);
     let (bgra, pw, ph, _) =
         preprocess_for_ocr_core(rgba, w, h, invert_for_light_text, scale, false);
@@ -968,7 +977,16 @@ fn ocr_bankroll_scene_text(
     if v_gray.is_some() {
         Ok((v_gray, raw_gray))
     } else {
-        Ok((None, if !raw_color.trim().is_empty() { raw_color } else { raw_gray }))
+        Ok((
+            None,
+            if !raw_direct.trim().is_empty() {
+                raw_direct
+            } else if !raw_det.trim().is_empty() {
+                raw_det
+            } else {
+                raw_gray
+            },
+        ))
     }
 }
 

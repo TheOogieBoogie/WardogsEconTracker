@@ -57,8 +57,8 @@ const OCR_ENGINE_OPTIONS: {
   sub: string;
 }[] = [
   { id: "windows", label: "Windows OCR", sub: "Standard · Fast" },
-  { id: "scene_text", label: "Scene-Text CPU", sub: "Neural · Noisy HUDs" },
-  { id: "hybrid", label: "Hybrid", sub: "Fast + Neural" },
+  { id: "scene_text", label: "PP-OCRv4 CPU", sub: "Neural · Max Accuracy" },
+  { id: "hybrid", label: "Hybrid", sub: "Fast + PP-OCRv4" },
 ];
 
 const POLL_OPTIONS: { ms: number; label: string; sub: string }[] = [
@@ -284,7 +284,7 @@ export function SettingsView(props: {
     try {
       const status = await api.downloadSceneOcrModels();
       setSceneOcrStatus(status);
-      flashSaved("Scene-Text OCR models downloaded & ready!");
+      flashSaved("PP-OCRv4 models downloaded & ready!");
     } catch (err) {
       flashError(`Model download failed: ${String(err)}`);
     } finally {
@@ -742,7 +742,7 @@ export function SettingsView(props: {
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-zinc-200">OCR Engine</span>
                 <span className="text-[11px] text-zinc-500">
-                  Embedded CPU neural scene-text (ocrs) or Windows OCR
+                  Embedded CPU PP-OCRv4 neural scene-text or Windows OCR
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-2">
@@ -772,13 +772,13 @@ export function SettingsView(props: {
                 })}
               </div>
 
-              {/* Embedded Scene-Text Model Status / Downloader */}
+              {/* Embedded PP-OCRv4 Model Status / Downloader */}
               <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 {sceneOcrStatus?.models_ready ? (
                   <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     <span>
-                      Scene-Text CPU models ready (
+                      PP-OCRv4 CPU models ready (
                       {(
                         (sceneOcrStatus.detection_bytes +
                           sceneOcrStatus.recognition_bytes) /
@@ -790,7 +790,7 @@ export function SettingsView(props: {
                 ) : (
                   <>
                     <span className="text-zinc-400">
-                      Neural Scene-Text models not downloaded yet (12.2 MB, runs 100% locally on CPU)
+                      PP-OCRv4 neural models not downloaded yet (11.8 MB, runs 100% locally on CPU)
                     </span>
                     <button
                       type="button"
@@ -804,7 +804,7 @@ export function SettingsView(props: {
                       <span>
                         {downloadingModels
                           ? "Downloading..."
-                          : "Download Models (12.2 MB)"}
+                          : "Download PP-OCRv4 Models (11.8 MB)"}
                       </span>
                     </button>
                   </>
@@ -1221,8 +1221,10 @@ export function SettingsView(props: {
                 warpuppies/wardogs-data
               </span>{" "}
               (Unlicense). Optional embedded CPU scene-text OCR powered by{" "}
-              <span className="font-mono text-zinc-200">ocrs / rten</span>{" "}
-              (MIT/Apache-2.0). All session history and OCR configs are stored
+              <span className="font-mono text-zinc-200">
+                PP-OCRv4 (RapidOCR / PaddleOCR) on rten
+              </span>{" "}
+              (Apache-2.0 / MIT). All session history and OCR configs are stored
               locally on your PC in SQLite.
             </div>
           </div>

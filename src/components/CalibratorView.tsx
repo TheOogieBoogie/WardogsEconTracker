@@ -118,7 +118,7 @@ export function CalibratorView(props: { onSaved?: () => void }) {
     try {
       const status = await api.downloadSceneOcrModels();
       setSceneOcrStatus(status);
-      setStatusMessage("Embedded Scene-Text CPU models downloaded & ready!");
+      setStatusMessage("PP-OCRv4 CPU models downloaded & ready!");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -822,7 +822,7 @@ export function CalibratorView(props: { onSaved?: () => void }) {
                 {(
                   [
                     { id: "windows", label: "Windows" },
-                    { id: "scene_text", label: "Scene-Text" },
+                    { id: "scene_text", label: "PP-OCRv4" },
                     { id: "hybrid", label: "Hybrid" },
                   ] as { id: OcrEngineMode; label: string }[]
                 ).map((opt) => {
@@ -858,7 +858,7 @@ export function CalibratorView(props: { onSaved?: () => void }) {
                     <Download className="h-3.5 w-3.5" />
                     {downloadingModels
                       ? "Downloading Models..."
-                      : "Download Neural Models (12.2 MB)"}
+                      : "Download PP-OCRv4 Models (11.8 MB)"}
                   </button>
                 )}
 
@@ -867,7 +867,7 @@ export function CalibratorView(props: { onSaved?: () => void }) {
                 sceneOcrStatus?.models_ready && (
                   <div className="flex items-center gap-1.5 text-[11px] text-emerald-400">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>CPU Scene-Text models ready</span>
+                    <span>PP-OCRv4 CPU models ready</span>
                   </div>
                 )}
             </div>
