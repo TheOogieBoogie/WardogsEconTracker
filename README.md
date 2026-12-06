@@ -3,58 +3,61 @@
 [![CI](https://github.com/TheOogieBoogie/WardogsEconTracker/actions/workflows/ci.yml/badge.svg)](https://github.com/TheOogieBoogie/WardogsEconTracker/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/TheOogieBoogie/WardogsEconTracker?color=10b981&label=Release)](https://github.com/TheOogieBoogie/WardogsEconTracker/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
-[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9.svg)](#installation)
+[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9.svg)](#installation--quick-start)
 [![Built with Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB.svg)](https://v2.tauri.app/)
 
-A native Windows desktop companion for **WARDOGS** that tracks your match economy, held weapons/equipment, vehicles, and kit profitability **live as you play** — helping you double down on cash-printing loadouts and cut money-pit gear.
+An **unofficial, fan-made** native Windows desktop companion for **WARDOGS** that tracks your match economy, active weapons & vehicles, break-even progress, and profitability **live as you play** — alongside a full ballistics/TTK calculator, 462-rule payout reference, and progression tracker.
+
+> **New here?** Follow the step-by-step [**First-Time OCR & Session Capture Guide (`docs/SETUP_GUIDE.md`)**](docs/SETUP_GUIDE.md) to get calibrated in ~2 minutes.
 
 ---
 
 ## Anti-Cheat Safety (100% Elytra-Safe)
-WARDOGS Economy Tracker **never** reads game memory, hooks DirectX, or injects DLLs.
+WARDOGS Economy Tracker **never** reads game memory, hooks DirectX, modifies game files, or injects DLLs.
 - Live HUD reading uses standard **Windows GDI screen capture** on tiny calibrated HUD boxes + **native Windows 10/11 Media OCR** (`Windows.Media.Ocr`).
 - The in-game HUD overlay is a standard transparent, always-on-top, click-through Windows window that sits cleanly over **Borderless Windowed** mode.
+- All your session history, OCR configs, and synced game data stay **100% local on your PC** in SQLite.
 
 ---
 
 ## Features
-- **Live Bankroll, Balance Feed & Gear OCR**
-  - Reads your top-right bankroll, scrolling balance-change feed (`Vehicle Refuelling`, `Vehicle Repairing`, `Control Zone`, `Revive`, `Kill`, `Vehicle Transport`), and bottom-right active weapon/vehicle HUD (`M500 // 12G`, `Z20 Lakota`, `Kodiak [Pickup]`, `Emergency Resuscitator`, etc.).
-  - Built-in inventory/menu occlusion protection (strict `$`-required bankroll parser, phantom dip & snap-back auto-rollback, and Alt-Tab foreground pause).
-  - Strictly matches detected weapons/equipment/vehicles against the synced game database so teammate names and clan tags never pollute your gear list.
-- **Dual-Window Experience**
-  - **2nd-Monitor Tactical Dashboard:** Live session curve, current life break-even bar, active weapon/vehicle detection, unlock goal progress, and 1-click event reclassification/deletion.
-  - **Transparent In-Game HUD Overlay:** Compact `380×156` click-through pill with customizable opacity, compact mode, toggleable widgets, and remembered screen position.
-- **Profitability & Money-Pit Analytics**
-  - Per-life **Kit Profitability Leaderboard** (Net P/L, Avg/Life, Profit/Min, ROI %, Break-Even %, K/D, sample-size confidence, and verdicts: `Printer`, `Solid`, `Break-Even`, `Trap`, `Money Pit`).
-  - **K/D vs. Profit/Life Quadrant Chart**, **Marginal Gear Impact** (*is that scope/armor upgrade actually making or losing you money?*), **Vehicle Sortie Economics** (purchase + refuel + repair vs. transport + combat earnings), and **Top Income Sources & Expense Reasons**.
-- **Kit Builder, Break-Even Advisor & Loadout Scanner**
-  - Syncs live from `warpuppies/wardogs-data` (`items`, `weapons`, `attachments`, `ammo`, `equipment`, `vehicles`, `rewards`) with **384 bundled 3D WebP game icons**.
-  - Live **Control Zone (CZ) & Hot Zone (HZ) Break-Even Targets**, **Bankroll Risk Meter**, **Unlock & Cash Goal Tracker** with live ETA, and **1-Click Loadout-Screen OCR Importer**.
-- **Wiki & Stats Compendium**
-  - Searchable stats for every weapon, attachment, armor, ammo type, and vehicle — including **weapon damage-falloff curves**, attachment/armor modifiers, ammo ballistics & penetration, **Side-by-Side Comparison**, and **Your Personal Tracked Record** on every item.
-- **Settings, Exports & Built-In Auto-Updater**
-  - Live overlay customization, OCR tuning, CSV & JSON backup exports, and signed automatic updates directly from GitHub Releases.
+- **High-Accuracy Live HUD OCR**
+  - Reads your top-right **Bankroll**, scrolling **Balance Change Feed** (`Control Zone`, `Hot Zone`, `Revive`, `Kill`, `Vehicle Refuelling`, `Vehicle Repairing`, `Vehicle Transport`), and bottom-right **Active Weapon / Vehicle HUD** (`M500 // 12G`, `Z20 Lakota`, `Kodiak`, etc.).
+  - Engineered for noisy game HUDs: Catmull-Rom bicubic upscaling + unsharp masking, HSV Value red-text preservation, multi-pass 2-of-3 consensus voting, comma-space stitching (`$15, 481` → `$15,481`), inventory/menu occlusion filtering, phantom-spike snap-back auto-rollback, and Alt-Tab foreground pause.
+- **Dual-Window Live Session Tracking**
+  - **2nd-Monitor Tactical Dashboard:** Real-time bankroll curve, current life break-even progress bar, single-click **Respawned** (`Ctrl+Shift+N`) life cycling, live detected weapon/vehicle status, pinned **Unlock Goals** (tracking both cash ETA and required role XP), live **Steam Online** player count, and 1-click event reclassification or deletion.
+  - **Transparent In-Game HUD Overlay:** Compact click-through overlay with customizable opacity, compact mode, toggleable widgets, and remembered screen position.
+- **Profitability & Vehicle Economics Analytics**
+  - Per-life profitability metrics (Net P/L, Avg/Life, Profit/Min, ROI %, Break-Even %, K/D, sample-size confidence, and verdicts: `Printer`, `Solid`, `Break-Even`, `Trap`, `Money Pit`).
+  - **K/D vs. Profit/Life Quadrant Chart**, **Marginal Gear Impact**, **Vehicle Sortie Economics** (purchase + refuel + repair vs. transport & combat earnings), and **Top Income Sources & Expense Reasons**.
+- **5-Tab Wiki & Stats Compendium**
+  - **Items & Gear:** Searchable catalog with **384 bundled 3D WebP icons**, Patch-accurate vendor prices, multi-role unlock tracks, exact numeric attachment modifiers & compatible weapons, vehicle damageable components & ballistic protection, weapon recoil patterns, side-by-side comparison, and your personal tracked P/L record.
+  - **Ballistics & TTK Calculator:** Pick any weapon, ammo load (`FMJ` / `HP` / `AP`), target armor vest & helmet (`Level 1–4`), and engagement distance (`0–600m`) for exact 12-zone damage, Shots-to-Kill, TTK (ms), FMJ vs. HP vs. AP comparison, and estimated ammo cost per kill.
+  - **Cash & XP Payouts:** Searchable, group-filterable table of all **462 WARDOGS cash & XP reward rules** (Base / Control Zone / Hot Zone payouts, bonuses, diminishing returns, and match placement bonuses).
+  - **Patch Notes & Diffs:** Datamined build-to-build item stat diffs and official Steam patch notes/news.
+  - **Progression & Ranks:** Role Lv.1–100 XP curves, searchable role unlock trees, and 1-click **Set Goal**.
+- **Settings, Season Reset & Auto-Updater**
+  - Live overlay customization, OCR tuning, CSV & JSON backup exports, **Season Reset / Wipe Data** (clears match history for a new season while preserving your OCR calibration, settings, and Wiki catalog), and signed automatic updates directly from GitHub Releases.
 
 ---
 
 ## Installation & Quick Start
-1. Download the latest `-setup.exe` (or `.msi`) installer from [**GitHub Releases**](https://github.com/TheOogieBoogie/WardogsEconTracker/releases/latest).
-2. Run **WARDOGS** in **Borderless Windowed** mode so the transparent overlay can sit on top.
-3. Open **Kit Builder** (or **Settings**) and click **Sync Latest Patch Data** once to populate the full item & stats database.
-4. Open **OCR Calibrator** → capture your game monitor → click **Auto-Fill WARDOGS 16:9 HUD** (places Bankroll, Balance Change Feed, and Active Weapon/Vehicle HUD boxes automatically) → **Save Calibration**.
-5. Open **Live Session** → click **Start Live OCR** and press `Ctrl+Shift+O` to toggle the in-game HUD overlay.
+1. Download and run the latest `-setup.exe` (or `.msi`) installer from [**GitHub Releases**](https://github.com/TheOogieBoogie/WardogsEconTracker/releases/latest).
+2. Set **WARDOGS** to **Borderless Windowed** mode so the transparent overlay can sit cleanly on top.
+3. Open **Wiki & Stats** (or **Settings**) and click **Sync Patch Stats** once to download and cache the latest item, ballistics, payout, and progression data.
+4. Open **OCR Calibrator** → select your game monitor → click **Capture Monitor** → click **Auto-Fill WARDOGS 16:9 HUD** (or draw custom boxes for Ultrawide) → verify reads with **Test OCR** → click **Save Calibration**.
+5. Open **Live Session** → click **Start Live OCR**, press **`Ctrl+Shift+O`** to show the overlay, and press **`Ctrl+Shift+N`** whenever you respawn.
+
+📖 **Need detailed instructions or troubleshooting?** Read the full [**First-Time OCR & Session Capture Guide**](docs/SETUP_GUIDE.md).
 
 ---
 
 ## Global Hotkeys
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl+Shift+O` | Show / Hide in-game overlay |
-| `Ctrl+Shift+L` | Lock / Unlock overlay drag (click-through toggle) |
-| `Ctrl+Shift+N` | Start new life (respawn) |
-| `Ctrl+Shift+D` | End current life (died) |
-| `Ctrl+Shift+1..5` | Quick-select saved kit preset 1–5 |
+| `Ctrl+Shift+O` | Show / Hide in-game HUD overlay |
+| `Ctrl+Shift+L` | Lock / Unlock overlay dragging (click-through toggle) |
+| `Ctrl+Shift+N` | **Respawned** — end active life as a death & immediately start a fresh life |
 
 ---
 
@@ -80,23 +83,23 @@ npm.cmd run build
 
 ---
 
-## Publishing Signed Auto-Updating Releases (GitHub Actions)
-This repository includes [`.github/workflows/release.yml`](.github/workflows/release.yml) powered by `tauri-apps/tauri-action`:
+## Publishing Signed Auto-Updating Releases
+This repository includes [`.github/workflows/release.yml`](.github/workflows/release.yml) and [`scripts/release.ps1`](scripts/release.ps1):
 
-1. Add your Ed25519 private signing key as a GitHub Repository Secret (**Settings → Secrets and variables → Actions**):
+1. Configure your Ed25519 Tauri signing key in GitHub Repository Secrets (**Settings → Secrets and variables → Actions**):
    - `TAURI_SIGNING_PRIVATE_KEY` — contents of your private `.key` file (never commit this file).
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — your key password (leave blank if generated without one).
-2. Bump `"version"` in `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`.
-3. Commit and push a version tag:
+2. Run the one-command release script (bumps version files, runs Rust tests & frontend build, commits, tags, and pushes):
    ```powershell
-   git tag v0.2.0
-   git push origin main --tags
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Bump patch
    ```
-4. GitHub Actions automatically builds, signs, generates `latest.json`, and publishes a GitHub Release. Installed apps detect and install the update automatically.
+3. GitHub Actions automatically builds, signs, generates `latest.json`, and publishes a GitHub Release that installed apps auto-detect.
 
 ---
 
 ## License & Attributions
 - **Code:** Released under the [**MIT License**](LICENSE) — Copyright © 2026 OogieBoogie.
-- **Game Data & 3D Icons:** Sourced from [`warpuppies/wardogs-data`](https://warpuppies.github.io/wardogs-data/) (Unlicense / Public Domain).
-- **Disclaimer:** This is an independent, unofficial fan-made companion tool and is not affiliated with, endorsed by, or sponsored by **BULKHEAD** or **Team17**. WARDOGS and all related assets are trademarks of their respective owners.
+- **Game Database, Ballistics, Economy, Progression, Patch Diffs & Steam Stats:** Powered by [**MetaForge**](https://metaforge.app/wardogs) (free public API, cached locally in SQLite).
+- **Base Catalog & 3D Game Icons:** Sourced from [`warpuppies/wardogs-data`](https://warpuppies.github.io/wardogs-data/) (Unlicense / Public Domain).
+- **Community Wiki Cross-Reference:** [`wardogs.wiki`](https://wardogs.wiki/Main_Page).
+- **Fan-Made Disclaimer:** This is an independent, unofficial fan-made community tool created for personal/non-commercial use. It is **not** affiliated with, endorsed by, or sponsored by **BULKHEAD** or **Team17**. WARDOGS and all related names, icons, and assets are trademarks of their respective owners.

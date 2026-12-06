@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type MouseEvent } from "react";
 import {
+  BookOpen,
   Camera,
   CheckCircle2,
   Crosshair,
@@ -14,6 +15,7 @@ import {
   Sparkles,
   Trash2,
   Truck,
+  X,
 } from "lucide-react";
 import { api, formatCash } from "../lib/tauri";
 import type {
@@ -82,6 +84,7 @@ export function CalibratorView(props: { onSaved?: () => void }) {
   const [ocrResult, setOcrResult] = useState<OcrTestResult | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [showGuide, setShowGuide] = useState<boolean>(false);
 
   useEffect(() => {
     Promise.all([api.getOcrConfig(), api.listMonitors(), api.detectGameWindow()])
@@ -89,6 +92,9 @@ export function CalibratorView(props: { onSaved?: () => void }) {
         setConfig(cfg);
         setMonitors(mons);
         setGameWindow(gw);
+        if (!cfg.cash_roi) {
+          setShowGuide(true);
+        }
       })
       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   }, []);
@@ -352,8 +358,93 @@ export function CalibratorView(props: { onSaved?: () => void }) {
           >
             <RefreshCw className={`h-3.5 w-3.5 ${detectingGame ? "animate-spin" : ""}`} />
           </button>
+          <button
+            type="button"
+            onClick={() => setShowGuide((v) => !v)}
+            className={`ml-1 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+              showGuide
+                ? "border-sky-400/45 bg-sky-400/15 text-sky-300"
+                : "border-zinc-700 bg-zinc-950 text-zinc-300 hover:border-sky-400/40 hover:text-sky-300"
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span>Setup Guide</span>
+          </button>
         </div>
       </div>
+
+      {/* Collapsible First-Time OCR & Session Capture Quick Guide */}
+      {showGuide && (
+        <div className="rounded-xl border border-sky-400/30 bg-sky-950/20 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BookOpen className="h-4 w-4 text-sky-400" />
+              <h2 className="text-xs font-mono font-semibold uppercase tracking-wider text-sky-300">
+                First-Time OCR &amp; Session Setup Guide
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowGuide(false)}
+              className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
+              title="Dismiss guide"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/90 p-3 space-y-1">
+              <div className="font-mono text-[10px] font-bold uppercase text-sky-400">
+                1. Borderless &amp; Capture
+              </div>
+              <p className="text-zinc-300 leading-relaxed">
+                Run WARDOGS in <strong className="text-zinc-100">Borderless Windowed</strong>{" "}
+                mode with your HUD visible. Pick your game monitor below and click{" "}
+                <strong className="text-emerald-300">Capture Monitor</strong> (or load a screenshot).
+              </p>
+            </div>
+
+            <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/90 p-3 space-y-1">
+              <div className="font-mono text-[10px] font-bold uppercase text-amber-400">
+                2. Place HUD Boxes
+              </div>
+              <p className="text-zinc-300 leading-relaxed">
+                On 16:9 screens, click{" "}
+                <strong className="text-amber-300">Auto-Fill WARDOGS 16:9 HUD</strong>. On
+                Ultrawide, draw tight boxes around <strong className="text-emerald-300">Cash HUD</strong>{" "}
+                (include <code className="font-mono text-zinc-200">$</code>),{" "}
+                <strong className="text-rose-300">Balance Feed</strong>, and{" "}
+                <strong className="text-amber-300">Weapon/Vehicle HUD</strong>.
+              </p>
+            </div>
+
+            <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/90 p-3 space-y-1">
+              <div className="font-mono text-[10px] font-bold uppercase text-emerald-400">
+                3. Test &amp; Save
+              </div>
+              <p className="text-zinc-300 leading-relaxed">
+                Click <strong className="text-zinc-100">Test OCR on Active Box</strong> for each
+                tab to confirm clean readings, keep <strong className="text-zinc-100">Invert Light Text</strong>{" "}
+                ON, then click <strong className="text-emerald-300">Save Calibration</strong>.
+              </p>
+            </div>
+
+            <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/90 p-3 space-y-1">
+              <div className="font-mono text-[10px] font-bold uppercase text-violet-400">
+                4. Capture Sessions
+              </div>
+              <p className="text-zinc-300 leading-relaxed">
+                Go to <strong className="text-zinc-100">Live Session → Start Live OCR</strong>.
+                Press <kbd className="font-mono px-1 rounded bg-zinc-900 border border-zinc-700 text-sky-300">Ctrl+Shift+O</kbd>{" "}
+                for the overlay, <kbd className="font-mono px-1 rounded bg-zinc-900 border border-zinc-700 text-sky-300">Ctrl+Shift+L</kbd>{" "}
+                to move/lock it, and <kbd className="font-mono px-1 rounded bg-zinc-900 border border-zinc-700 text-sky-300">Ctrl+Shift+N</kbd>{" "}
+                when you respawn.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Action Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/80 px-4 py-3">
