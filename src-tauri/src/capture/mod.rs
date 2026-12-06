@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::db::{CatalogItem, RoiRect};
 
 mod loadout_vision;
+pub mod scene_ocr;
+
+pub use scene_ocr::{OcrEngineMode, SceneOcrStatus};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonitorInfo {
@@ -945,22 +948,214 @@ pub fn run_windows_ocr(bgra: &[u8], w: u32, h: u32) -> Result<String, String> {
     platform::run_windows_ocr(bgra, w, h)
 }
 
-pub fn test_ocr_on_roi(
-    roi: &RoiRect,
+fn ocr_bankroll_scene_text(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+) -> Result<(Option<i64>, String), String> {
+    let raw_color = scene_ocr::run_scene_ocr_rgba(rgba, w, h)?;
+    let v_color = parse_bankroll_strict(&raw_color);
+    if v_color.is_some() {
+        return Ok((v_color, raw_color));
+    }
+
+    let scale = adaptive_ocr_scale(w, h);
+    let (bgra, pw, ph, _) =
+        preprocess_for_ocr_core(rgba, w, h, invert_for_light_text, scale, false);
+    let raw_gray = scene_ocr::run_scene_ocr_grayscale_bgra(&bgra, pw, ph)?;
+    let v_gray = parse_bankroll_strict(&raw_gray);
+    if v_gray.is_some() {
+        Ok((v_gray, raw_gray))
+    } else {
+        Ok((None, if !raw_color.trim().is_empty() { raw_color } else { raw_gray }))
+    }
+}
+
+pub fn ocr_bankroll_with_engine(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+    engine: OcrEngineMode,
+) -> (Option<i64>, String) {
+    match engine {
+        OcrEngineMode::Windows => ocr_bankroll_consensus(rgba, w, h, invert_for_light_text),
+        OcrEngineMode::SceneText => match ocr_bankroll_scene_text(rgba, w, h, invert_for_light_text)
+        {
+            Ok(res) => res,
+            Err(_) => ocr_bankroll_consensus(rgba, w, h, invert_for_light_text),
+        },
+        OcrEngineMode::Hybrid => {
+            let (win_val, win_raw) = ocr_bankroll_consensus(rgba, w, h, invert_for_light_text);
+            if win_val.is_some() {
+                return (win_val, win_raw);
+            }
+            if let Ok((st_val, st_raw)) =
+                ocr_bankroll_scene_text(rgba, w, h, invert_for_light_text)
+            {
+                if st_val.is_some() {
+                    return (st_val, st_raw);
+                }
+            }
+            (None, win_raw)
+        }
+    }
+}
+
+fn ocr_cash_feed_scene_text(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+) -> Result<(Vec<CashFeedEntry>, String), String> {
+    let raw_color = scene_ocr::run_scene_ocr_rgba(rgba, w, h)?;
+    let entries_color = parse_cash_feed(&raw_color);
+    if !entries_color.is_empty() {
+        return Ok((entries_color, raw_color));
+    }
+
+    let scale = adaptive_ocr_scale(w, h);
+    let (bgra, pw, ph, _) =
+        preprocess_for_ocr_core(rgba, w, h, invert_for_light_text, scale, false);
+    let raw_gray = scene_ocr::run_scene_ocr_grayscale_bgra(&bgra, pw, ph)?;
+    let entries_gray = parse_cash_feed(&raw_gray);
+    if !entries_gray.is_empty() {
+        Ok((entries_gray, raw_gray))
+    } else {
+        Ok((entries_color, raw_color))
+    }
+}
+
+pub fn ocr_cash_feed_with_engine(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+    engine: OcrEngineMode,
+) -> (Vec<CashFeedEntry>, String) {
+    match engine {
+        OcrEngineMode::Windows => ocr_cash_feed_best(rgba, w, h, invert_for_light_text),
+        OcrEngineMode::SceneText => {
+            match ocr_cash_feed_scene_text(rgba, w, h, invert_for_light_text) {
+                Ok(res) => res,
+                Err(_) => ocr_cash_feed_best(rgba, w, h, invert_for_light_text),
+            }
+        }
+        OcrEngineMode::Hybrid => {
+            let (win_entries, win_raw) = ocr_cash_feed_best(rgba, w, h, invert_for_light_text);
+            if !win_entries.is_empty() {
+                return (win_entries, win_raw);
+            }
+            if let Ok((st_entries, st_raw)) =
+                ocr_cash_feed_scene_text(rgba, w, h, invert_for_light_text)
+            {
+                if !st_entries.is_empty() {
+                    return (st_entries, st_raw);
+                }
+            }
+            (win_entries, win_raw)
+        }
+    }
+}
+
+fn ocr_hud_gear_scene_text(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+    catalog: &[CatalogItem],
+) -> Result<(Option<DetectedHudGear>, String), String> {
+    let raw_color = scene_ocr::run_scene_ocr_rgba(rgba, w, h)?;
+    let g_color = parse_hud_gear(&raw_color, catalog);
+    if g_color.is_some() {
+        return Ok((g_color, raw_color));
+    }
+
+    let scale = adaptive_ocr_scale(w, h);
+    let (bgra, pw, ph, _) =
+        preprocess_for_ocr_core(rgba, w, h, invert_for_light_text, scale, false);
+    let raw_gray = scene_ocr::run_scene_ocr_grayscale_bgra(&bgra, pw, ph)?;
+    let g_gray = parse_hud_gear(&raw_gray, catalog);
+    if g_gray.is_some() {
+        Ok((g_gray, raw_gray))
+    } else {
+        Ok((None, if !raw_color.trim().is_empty() { raw_color } else { raw_gray }))
+    }
+}
+
+pub fn ocr_hud_gear_with_engine(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    invert_for_light_text: bool,
+    catalog: &[CatalogItem],
+    engine: OcrEngineMode,
+) -> (Option<DetectedHudGear>, String) {
+    match engine {
+        OcrEngineMode::Windows => ocr_hud_gear_best(rgba, w, h, invert_for_light_text, catalog),
+        OcrEngineMode::SceneText => {
+            match ocr_hud_gear_scene_text(rgba, w, h, invert_for_light_text, catalog) {
+                Ok(res) => res,
+                Err(_) => ocr_hud_gear_best(rgba, w, h, invert_for_light_text, catalog),
+            }
+        }
+        OcrEngineMode::Hybrid => {
+            let (win_gear, win_raw) =
+                ocr_hud_gear_best(rgba, w, h, invert_for_light_text, catalog);
+            if win_gear.is_some() {
+                return (win_gear, win_raw);
+            }
+            if let Ok((st_gear, st_raw)) =
+                ocr_hud_gear_scene_text(rgba, w, h, invert_for_light_text, catalog)
+            {
+                if st_gear.is_some() {
+                    return (st_gear, st_raw);
+                }
+            }
+            (None, win_raw)
+        }
+    }
+}
+
+fn test_ocr_on_rgba_with_engine(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
     invert: bool,
     catalog: &[CatalogItem],
+    engine: OcrEngineMode,
 ) -> Result<OcrTestResult, String> {
-    let rgba = capture_rect_rgba(roi.x, roi.y, roi.width, roi.height)?;
-    let (bgra, out_w, out_h, preview_png_base64) =
-        preprocess_for_ocr(&rgba, roi.width, roi.height, invert);
-    let base_raw = run_windows_ocr(&bgra, out_w, out_h)?;
-    let (parsed_cash, cash_raw) = ocr_bankroll_consensus(&rgba, roi.width, roi.height, invert);
-    let (feed_entries, _) = ocr_cash_feed_best(&rgba, roi.width, roi.height, invert);
-    let (detected_gear, _) = ocr_hud_gear_best(&rgba, roi.width, roi.height, invert, catalog);
+    if engine == OcrEngineMode::SceneText {
+        scene_ocr::ensure_engine_loaded()?;
+    }
+
+    let (bgra, out_w, out_h, preview_png_base64) = preprocess_for_ocr(rgba, w, h, invert);
+    let base_raw = match engine {
+        OcrEngineMode::SceneText => scene_ocr::run_scene_ocr_rgba(rgba, w, h)?,
+        OcrEngineMode::Windows => run_windows_ocr(&bgra, out_w, out_h)?,
+        OcrEngineMode::Hybrid => {
+            let w_txt = run_windows_ocr(&bgra, out_w, out_h).unwrap_or_default();
+            if !w_txt.trim().is_empty() {
+                w_txt
+            } else {
+                scene_ocr::run_scene_ocr_rgba(rgba, w, h).unwrap_or(w_txt)
+            }
+        }
+    };
+
+    let (parsed_cash, cash_raw) = ocr_bankroll_with_engine(rgba, w, h, invert, engine);
+    let (feed_entries, feed_raw) = ocr_cash_feed_with_engine(rgba, w, h, invert, engine);
+    let (detected_gear, gear_raw) = ocr_hud_gear_with_engine(rgba, w, h, invert, catalog, engine);
+
     let raw_text = if !base_raw.trim().is_empty() {
         base_raw
-    } else {
+    } else if !cash_raw.trim().is_empty() {
         cash_raw
+    } else if !feed_raw.trim().is_empty() {
+        feed_raw
+    } else {
+        gear_raw
     };
     let matched_items = match_loadout_items(&raw_text, catalog);
 
@@ -974,11 +1169,39 @@ pub fn test_ocr_on_roi(
     })
 }
 
+pub fn test_ocr_on_roi(
+    roi: &RoiRect,
+    invert: bool,
+    catalog: &[CatalogItem],
+) -> Result<OcrTestResult, String> {
+    test_ocr_on_roi_with_engine(roi, invert, catalog, OcrEngineMode::Windows)
+}
+
+pub fn test_ocr_on_roi_with_engine(
+    roi: &RoiRect,
+    invert: bool,
+    catalog: &[CatalogItem],
+    engine: OcrEngineMode,
+) -> Result<OcrTestResult, String> {
+    let rgba = capture_rect_rgba(roi.x, roi.y, roi.width, roi.height)?;
+    test_ocr_on_rgba_with_engine(&rgba, roi.width, roi.height, invert, catalog, engine)
+}
+
 pub fn test_ocr_on_png_base64(
     png_b64: &str,
     roi: &RoiRect,
     invert: bool,
     catalog: &[CatalogItem],
+) -> Result<OcrTestResult, String> {
+    test_ocr_on_png_base64_with_engine(png_b64, roi, invert, catalog, OcrEngineMode::Windows)
+}
+
+pub fn test_ocr_on_png_base64_with_engine(
+    png_b64: &str,
+    roi: &RoiRect,
+    invert: bool,
+    catalog: &[CatalogItem],
+    engine: OcrEngineMode,
 ) -> Result<OcrTestResult, String> {
     let trimmed = png_b64.trim();
     let payload = if let Some(rest) = trimmed.strip_prefix("data:") {
@@ -1011,27 +1234,7 @@ pub fn test_ocr_on_png_base64(
     }
 
     let cropped = crop_imm(&img, rx, ry, rw, rh).to_image();
-    let (bgra, out_w, out_h, preview_png_base64) =
-        preprocess_for_ocr(cropped.as_raw(), rw, rh, invert);
-    let base_raw = run_windows_ocr(&bgra, out_w, out_h)?;
-    let (parsed_cash, cash_raw) = ocr_bankroll_consensus(cropped.as_raw(), rw, rh, invert);
-    let (feed_entries, _) = ocr_cash_feed_best(cropped.as_raw(), rw, rh, invert);
-    let (detected_gear, _) = ocr_hud_gear_best(cropped.as_raw(), rw, rh, invert, catalog);
-    let raw_text = if !base_raw.trim().is_empty() {
-        base_raw
-    } else {
-        cash_raw
-    };
-    let matched_items = match_loadout_items(&raw_text, catalog);
-
-    Ok(OcrTestResult {
-        raw_text,
-        parsed_cash,
-        matched_items,
-        detected_gear,
-        feed_entries,
-        preview_png_base64,
-    })
+    test_ocr_on_rgba_with_engine(cropped.as_raw(), rw, rh, invert, catalog, engine)
 }
 
 pub fn scan_loadout_roi(

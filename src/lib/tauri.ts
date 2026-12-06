@@ -19,6 +19,7 @@ import type {
   OverlayState,
   RewardRates,
   RoiRect,
+  SceneOcrStatus,
   SessionDetail,
   SessionSummary,
   SteamPlayersSnapshot,
@@ -90,10 +91,26 @@ export const api = {
   detectGameWindow: () => invoke<GameWindowInfo>("detect_game_window"),
   captureMonitorScreenshot: (monitorIndex: number) =>
     invoke<MonitorScreenshot>("capture_monitor_screenshot", { monitorIndex }),
-  testOcrRoi: (roi: RoiRect, invertForLightText: boolean) =>
-    invoke<OcrTestResult>("test_ocr_roi", { roi, invertForLightText }),
-  testOcrImageRoi: (pngBase64: string, roi: RoiRect, invertForLightText: boolean) =>
-    invoke<OcrTestResult>("test_ocr_image_roi", { pngBase64, roi, invertForLightText }),
+  testOcrRoi: (roi: RoiRect, invertForLightText: boolean, ocrEngine?: string) =>
+    invoke<OcrTestResult>("test_ocr_roi", {
+      roi,
+      invertForLightText,
+      ocrEngine: ocrEngine ?? null,
+    }),
+  testOcrImageRoi: (
+    pngBase64: string,
+    roi: RoiRect,
+    invertForLightText: boolean,
+    ocrEngine?: string
+  ) =>
+    invoke<OcrTestResult>("test_ocr_image_roi", {
+      pngBase64,
+      roi,
+      invertForLightText,
+      ocrEngine: ocrEngine ?? null,
+    }),
+  getSceneOcrStatus: () => invoke<SceneOcrStatus>("get_scene_ocr_status"),
+  downloadSceneOcrModels: () => invoke<SceneOcrStatus>("download_scene_ocr_models"),
   saveOcrConfig: (config: OcrConfig) => invoke<void>("save_ocr_config", { config }),
   getOcrConfig: () => invoke<OcrConfig>("get_ocr_config"),
   startLiveCapture: () => invoke<LiveStateSnapshot>("start_live_capture"),

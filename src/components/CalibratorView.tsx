@@ -4,6 +4,7 @@ import {
   Camera,
   CheckCircle2,
   Crosshair,
+  Download,
   Eye,
   Gamepad2,
   ImageUp,
@@ -22,8 +23,10 @@ import type {
   GameWindowInfo,
   MonitorInfo,
   OcrConfig,
+  OcrEngineMode,
   OcrTestResult,
   RoiRect,
+  SceneOcrStatus,
 } from "../types/economy";
 import { ItemIcon } from "./ItemIcon";
 
@@ -46,6 +49,7 @@ const DEFAULT_CONFIG: OcrConfig = {
   poll_interval_ms: 400,
   stability_ticks: 2,
   auto_start_with_game: true,
+  ocr_engine: "windows",
 };
 
 function rectFromDrag(drag: DragState): RoiRect {
@@ -85,19 +89,42 @@ export function CalibratorView(props: { onSaved?: () => void }) {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState<boolean>(false);
+  const [sceneOcrStatus, setSceneOcrStatus] = useState<SceneOcrStatus | null>(null);
+  const [downloadingModels, setDownloadingModels] = useState<boolean>(false);
 
   useEffect(() => {
-    Promise.all([api.getOcrConfig(), api.listMonitors(), api.detectGameWindow()])
-      .then(([cfg, mons, gw]) => {
+    Promise.all([
+      api.getOcrConfig(),
+      api.listMonitors(),
+      api.detectGameWindow(),
+      api.getSceneOcrStatus().catch(() => null),
+    ])
+      .then(([cfg, mons, gw, scStatus]) => {
         setConfig(cfg);
         setMonitors(mons);
         setGameWindow(gw);
+        if (scStatus) setSceneOcrStatus(scStatus);
         if (!cfg.cash_roi) {
           setShowGuide(true);
         }
       })
       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   }, []);
+
+  async function handleDownloadSceneModels() {
+    setDownloadingModels(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const status = await api.downloadSceneOcrModels();
+      setSceneOcrStatus(status);
+      setStatusMessage("Embedded Scene-Text CPU models downloaded & ready!");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloadingModels(false);
+    }
+  }
 
   async function handleRefreshGameWindow() {
     setDetectingGame(true);
@@ -274,10 +301,15 @@ export function CalibratorView(props: { onSaved?: () => void }) {
         res = await api.testOcrImageRoi(
           imageBase64,
           activeRoi,
-          config.invert_for_light_text
+          config.invert_for_light_text,
+          config.ocr_engine
         );
       } else {
-        res = await api.testOcrRoi(activeRoi, config.invert_for_light_text);
+        res = await api.testOcrRoi(
+          activeRoi,
+          config.invert_for_light_text,
+          config.ocr_engine
+        );
       }
       setOcrResult(res);
     } catch (err) {
@@ -782,6 +814,63 @@ export function CalibratorView(props: { onSaved?: () => void }) {
               <Sliders className="h-3.5 w-3.5 text-emerald-400" />
               OCR Engine Settings
             </h2>
+
+            {/* Engine Mode Selector */}
+            <div className="space-y-2">
+              <div className="text-[11px] text-zinc-400">OCR Engine</div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: "windows", label: "Windows" },
+                    { id: "scene_text", label: "Scene-Text" },
+                    { id: "hybrid", label: "Hybrid" },
+                  ] as { id: OcrEngineMode; label: string }[]
+                ).map((opt) => {
+                  const active = (config.ocr_engine ?? "windows") === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setConfig((prev) => ({ ...prev, ocr_engine: opt.id }))
+                      }
+                      className={`rounded-lg border px-2 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                        active
+                          ? "border-sky-400/50 bg-sky-400/15 text-sky-300"
+                          : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(config.ocr_engine === "scene_text" ||
+                config.ocr_engine === "hybrid") &&
+                !sceneOcrStatus?.models_ready && (
+                  <button
+                    type="button"
+                    disabled={downloadingModels}
+                    onClick={handleDownloadSceneModels}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-400/15 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-400/25 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {downloadingModels
+                      ? "Downloading Models..."
+                      : "Download Neural Models (12.2 MB)"}
+                  </button>
+                )}
+
+              {(config.ocr_engine === "scene_text" ||
+                config.ocr_engine === "hybrid") &&
+                sceneOcrStatus?.models_ready && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>CPU Scene-Text models ready</span>
+                  </div>
+                )}
+            </div>
 
             <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2.5 text-xs text-zinc-200">
               <span>Invert for light HUD text</span>

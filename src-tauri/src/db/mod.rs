@@ -144,6 +144,12 @@ pub struct OcrConfig {
     pub poll_interval_ms: u64,
     pub stability_ticks: usize,
     pub auto_start_with_game: bool,
+    #[serde(default = "default_ocr_engine")]
+    pub ocr_engine: String, // "windows" | "scene_text" | "hybrid"
+}
+
+fn default_ocr_engine() -> String {
+    "windows".to_string()
 }
 
 impl Default for OcrConfig {
@@ -158,6 +164,7 @@ impl Default for OcrConfig {
             poll_interval_ms: 500,
             stability_ticks: 2,
             auto_start_with_game: false,
+            ocr_engine: default_ocr_engine(),
         }
     }
 }

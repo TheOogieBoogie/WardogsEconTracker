@@ -189,6 +189,8 @@ export interface RoiRect {
   height: number;
 }
 
+export type OcrEngineMode = "windows" | "scene_text" | "hybrid";
+
 export interface OcrConfig {
   monitor_index: number;
   cash_roi: RoiRect | null;
@@ -199,6 +201,16 @@ export interface OcrConfig {
   poll_interval_ms: number;
   stability_ticks: number;
   auto_start_with_game: boolean;
+  ocr_engine?: OcrEngineMode;
+}
+
+export interface SceneOcrStatus {
+  models_ready: boolean;
+  models_dir: string;
+  detection_bytes: number;
+  recognition_bytes: number;
+  total_download_mb: number;
+  engine_loaded: boolean;
 }
 
 export interface MonitorInfo {

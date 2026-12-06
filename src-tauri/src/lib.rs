@@ -351,16 +351,33 @@ fn capture_monitor_screenshot(monitor_index: usize) -> Result<MonitorScreenshot,
 }
 
 #[tauri::command]
+fn get_scene_ocr_status() -> capture::SceneOcrStatus {
+    capture::scene_ocr::get_status()
+}
+
+#[tauri::command]
+async fn download_scene_ocr_models() -> Result<capture::SceneOcrStatus, String> {
+    capture::scene_ocr::download_models().await
+}
+
+#[tauri::command]
 fn test_ocr_roi(
     roi: RoiRect,
     invert_for_light_text: bool,
+    ocr_engine: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<OcrTestResult, String> {
-    let catalog = {
+    let (catalog, saved_engine) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.list_all_catalog_items().unwrap_or_default()
+        (
+            db.list_all_catalog_items().unwrap_or_default(),
+            db.get_ocr_config().ocr_engine,
+        )
     };
-    capture::test_ocr_on_roi(&roi, invert_for_light_text, &catalog)
+    let mode = capture::OcrEngineMode::from_str(
+        ocr_engine.as_deref().unwrap_or(&saved_engine),
+    );
+    capture::test_ocr_on_roi_with_engine(&roi, invert_for_light_text, &catalog, mode)
 }
 
 #[tauri::command]
@@ -368,13 +385,26 @@ fn test_ocr_image_roi(
     png_base64: String,
     roi: RoiRect,
     invert_for_light_text: bool,
+    ocr_engine: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<OcrTestResult, String> {
-    let catalog = {
+    let (catalog, saved_engine) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.list_all_catalog_items().unwrap_or_default()
+        (
+            db.list_all_catalog_items().unwrap_or_default(),
+            db.get_ocr_config().ocr_engine,
+        )
     };
-    capture::test_ocr_on_png_base64(&png_base64, &roi, invert_for_light_text, &catalog)
+    let mode = capture::OcrEngineMode::from_str(
+        ocr_engine.as_deref().unwrap_or(&saved_engine),
+    );
+    capture::test_ocr_on_png_base64_with_engine(
+        &png_base64,
+        &roi,
+        invert_for_light_text,
+        &catalog,
+        mode,
+    )
 }
 
 #[tauri::command]
@@ -454,6 +484,7 @@ fn start_live_capture(app: AppHandle, state: State<'_, AppState>) -> Result<Live
         let poll_ms = cfg.poll_interval_ms.clamp(200, 5000);
         let invert = cfg.invert_for_light_text;
         let stability_ticks = cfg.stability_ticks.max(1);
+        let engine_mode = capture::OcrEngineMode::from_str(&cfg.ocr_engine);
 
         std::thread::spawn(move || {
             let mut cash_filter = StabilityFilter::new(stability_ticks);
@@ -492,17 +523,18 @@ fn start_live_capture(app: AppHandle, state: State<'_, AppState>) -> Result<Live
                     continue;
                 }
 
-                // 1. Active gear HUD (weapon / vehicle) — multi-pass sharpened + binarized
+                // 1. Active gear HUD (weapon / vehicle)
                 if let Some(ref roi) = gear_hud_roi {
                     if let Ok(rgba) =
                         capture::capture_rect_rgba(roi.x, roi.y, roi.width, roi.height)
                     {
-                        let (parsed_gear, _) = capture::ocr_hud_gear_best(
+                        let (parsed_gear, _) = capture::ocr_hud_gear_with_engine(
                             &rgba,
                             roi.width,
                             roi.height,
                             invert,
                             &catalog_items,
+                            engine_mode,
                         );
                         if let Some(confirmed_gear) = gear_filter.push(parsed_gear) {
                             if let Some(st) = app_clone.try_state::<AppState>() {
@@ -521,8 +553,13 @@ fn start_live_capture(app: AppHandle, state: State<'_, AppState>) -> Result<Live
                     if let Ok(rgba) =
                         capture::capture_rect_rgba(roi.x, roi.y, roi.width, roi.height)
                     {
-                        let (entries, _) =
-                            capture::ocr_cash_feed_best(&rgba, roi.width, roi.height, invert);
+                        let (entries, _) = capture::ocr_cash_feed_with_engine(
+                            &rgba,
+                            roi.width,
+                            roi.height,
+                            invert,
+                            engine_mode,
+                        );
                         let new_entries = feed_diff.diff(&entries);
                         if let Some(st) = app_clone.try_state::<AppState>() {
                             if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
@@ -536,13 +573,18 @@ fn start_live_capture(app: AppHandle, state: State<'_, AppState>) -> Result<Live
                     }
                 }
 
-                // 3. Bankroll HUD — 2-of-3 multi-pass consensus (fuses with pending feed + gear)
+                // 3. Bankroll HUD — consensus / scene-text / hybrid (fuses with pending feed + gear)
                 if let Some(ref roi) = cash_roi {
                     if let Ok(rgba) =
                         capture::capture_rect_rgba(roi.x, roi.y, roi.width, roi.height)
                     {
-                        let (parsed, raw_text) =
-                            capture::ocr_bankroll_consensus(&rgba, roi.width, roi.height, invert);
+                        let (parsed, raw_text) = capture::ocr_bankroll_with_engine(
+                            &rgba,
+                            roi.width,
+                            roi.height,
+                            invert,
+                            engine_mode,
+                        );
                         if let Some(confirmed_cash) = cash_filter.push(parsed) {
                             if let Some(st) = app_clone.try_state::<AppState>() {
                                 if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
@@ -1112,6 +1154,8 @@ pub fn run() {
             capture_monitor_screenshot,
             test_ocr_roi,
             test_ocr_image_roi,
+            get_scene_ocr_status,
+            download_scene_ocr_models,
             scan_loadout_screen,
             scan_loadout_image,
             save_ocr_config,

@@ -34,6 +34,8 @@ import type {
   CatalogStatus,
   LiveStateSnapshot,
   OcrConfig,
+  OcrEngineMode,
+  SceneOcrStatus,
 } from "../types/economy";
 
 const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -48,6 +50,16 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   pause_ocr_when_unfocused: true,
   default_include_demo: false,
 };
+
+const OCR_ENGINE_OPTIONS: {
+  id: OcrEngineMode;
+  label: string;
+  sub: string;
+}[] = [
+  { id: "windows", label: "Windows OCR", sub: "Standard · Fast" },
+  { id: "scene_text", label: "Scene-Text CPU", sub: "Neural · Noisy HUDs" },
+  { id: "hybrid", label: "Hybrid", sub: "Fast + Neural" },
+];
 
 const POLL_OPTIONS: { ms: number; label: string; sub: string }[] = [
   { ms: 250, label: "250ms", sub: "Fast" },
@@ -144,6 +156,8 @@ export function SettingsView(props: {
 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [ocrConfig, setOcrConfig] = useState<OcrConfig | null>(null);
+  const [sceneOcrStatus, setSceneOcrStatus] = useState<SceneOcrStatus | null>(null);
+  const [downloadingModels, setDownloadingModels] = useState(false);
   const [dataSummary, setDataSummary] = useState<AppDataSummary | null>(null);
   const [hasDemo, setHasDemo] = useState(false);
 
@@ -203,13 +217,15 @@ export function SettingsView(props: {
       api.getAppDataSummary().catch(() => null),
       api.hasDemoData().catch(() => false),
       getVersion().catch(() => "0.1.2"),
-    ]).then(([appSet, ocr, summary, demo, ver]) => {
+      api.getSceneOcrStatus().catch(() => null),
+    ]).then(([appSet, ocr, summary, demo, ver, sceneStatus]) => {
       if (!active) return;
       setSettings(appSet);
       if (ocr) setOcrConfig(ocr);
       if (summary) setDataSummary(summary);
       setHasDemo(demo);
       if (ver) setAppVersion(ver);
+      if (sceneStatus) setSceneOcrStatus(sceneStatus);
     });
     return () => {
       active = false;
@@ -261,6 +277,19 @@ export function SettingsView(props: {
       },
       "Cleared all ROI boxes"
     );
+  };
+
+  const handleDownloadSceneModels = async () => {
+    setDownloadingModels(true);
+    try {
+      const status = await api.downloadSceneOcrModels();
+      setSceneOcrStatus(status);
+      flashSaved("Scene-Text OCR models downloaded & ready!");
+    } catch (err) {
+      flashError(`Model download failed: ${String(err)}`);
+    } finally {
+      setDownloadingModels(false);
+    }
   };
 
   const handleSyncCatalog = async () => {
@@ -708,6 +737,81 @@ export function SettingsView(props: {
               </span>
             </div>
 
+            {/* OCR Engine Mode */}
+            <div className="space-y-2 px-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-zinc-200">OCR Engine</span>
+                <span className="text-[11px] text-zinc-500">
+                  Embedded CPU neural scene-text (ocrs) or Windows OCR
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {OCR_ENGINE_OPTIONS.map((opt) => {
+                  const active = (ocrConfig?.ocr_engine ?? "windows") === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!ocrConfig}
+                      onClick={() =>
+                        void updateOcrConfig(
+                          { ocr_engine: opt.id },
+                          `OCR engine set to ${opt.label}`
+                        )
+                      }
+                      className={`px-2.5 py-2 rounded-lg border text-center transition-colors cursor-pointer disabled:opacity-50 ${
+                        active
+                          ? "bg-sky-400/15 border-sky-400/45 text-sky-300"
+                          : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">{opt.label}</div>
+                      <div className="text-[10px] opacity-80">{opt.sub}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Embedded Scene-Text Model Status / Downloader */}
+              <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                {sceneOcrStatus?.models_ready ? (
+                  <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Scene-Text CPU models ready (
+                      {(
+                        (sceneOcrStatus.detection_bytes +
+                          sceneOcrStatus.recognition_bytes) /
+                        (1024 * 1024)
+                      ).toFixed(1)}{" "}
+                      MB cached locally)
+                    </span>
+                  </span>
+                ) : (
+                  <>
+                    <span className="text-zinc-400">
+                      Neural Scene-Text models not downloaded yet (12.2 MB, runs 100% locally on CPU)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={downloadingModels}
+                      onClick={handleDownloadSceneModels}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/40 text-sky-300 font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <Download
+                        className={`h-3 w-3 ${downloadingModels ? "animate-bounce" : ""}`}
+                      />
+                      <span>
+                        {downloadingModels
+                          ? "Downloading..."
+                          : "Download Models (12.2 MB)"}
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
             {/* Poll Interval Pills */}
             <div className="space-y-2 px-1">
               <div className="text-xs font-medium text-zinc-200">
@@ -1116,7 +1220,9 @@ export function SettingsView(props: {
               <span className="font-mono text-zinc-200">
                 warpuppies/wardogs-data
               </span>{" "}
-              (Unlicense). All session history and OCR configs are stored
+              (Unlicense). Optional embedded CPU scene-text OCR powered by{" "}
+              <span className="font-mono text-zinc-200">ocrs / rten</span>{" "}
+              (MIT/Apache-2.0). All session history and OCR configs are stored
               locally on your PC in SQLite.
             </div>
           </div>
