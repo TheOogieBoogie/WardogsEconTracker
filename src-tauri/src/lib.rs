@@ -653,7 +653,7 @@ fn get_overlay_state(state: State<'_, AppState>) -> Result<OverlayState, String>
 }
 
 #[tauri::command]
-fn open_in_app_browser(
+async fn open_in_app_browser(
     app: AppHandle,
     url: String,
     title: Option<String>,
@@ -691,6 +691,8 @@ fn open_in_app_browser(
     .title(&window_title)
     .inner_size(1200.0, 820.0)
     .min_inner_size(640.0, 480.0)
+    .background_color(tauri::window::Color(9, 13, 26, 255))
+    .focused(true)
     .center()
     .build()
     .map_err(|e| format!("Failed to open in-app browser: {e}"))?;
@@ -1054,17 +1056,26 @@ pub fn run() {
                 });
             }
 
-            // Close overlay & in-app browser when main window closes
+            // Destroy all secondary windows & exit cleanly when main window closes
             let app_handle = app.handle().clone();
             if let Some(main_win) = app.get_webview_window("main") {
                 main_win.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { .. } = event {
-                        if let Some(ov) = app_handle.get_webview_window("overlay") {
-                            let _ = ov.close();
+                    if matches!(
+                        event,
+                        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                    ) {
+                        let st = app_handle.state::<AppState>();
+                        if let Ok(mut stop_guard) = st.capture_stop.lock() {
+                            if let Some(flag) = stop_guard.take() {
+                                flag.store(true, Ordering::SeqCst);
+                            }
                         }
-                        if let Some(br) = app_handle.get_webview_window("inapp-browser") {
-                            let _ = br.close();
+                        for (label, win) in app_handle.webview_windows() {
+                            if label != "main" {
+                                let _ = win.destroy();
+                            }
                         }
+                        app_handle.exit(0);
                     }
                 });
             }
