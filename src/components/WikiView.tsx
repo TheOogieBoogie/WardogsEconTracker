@@ -3,10 +3,13 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeftRight,
+  Award,
   BookOpen,
   Check,
   Crosshair,
+  DollarSign,
   ExternalLink,
+  FileDiff,
   Flame,
   Package,
   RefreshCw,
@@ -34,10 +37,18 @@ import type {
   CatalogItem,
   CatalogStatus,
   ItemProfitability,
+  MetaForgeBundle,
+  ProgressionUnlockEntry,
   UnlockGoal,
   VehicleSortieStats,
 } from "../types/economy";
+import { BallisticsTtkPanel, RecoilPatternSvg } from "./BallisticsTtkPanel";
+import { EconomyPayoutsPanel } from "./EconomyPayoutsPanel";
 import { CategoryBadge, ItemIcon } from "./ItemIcon";
+import { PatchNotesPanel } from "./PatchNotesPanel";
+import { ProgressionPanel } from "./ProgressionPanel";
+
+type WikiSubTab = "items" | "ballistics" | "economy" | "patches" | "progression";
 
 const CATEGORIES = [
   { id: "All", label: "All" },
@@ -466,6 +477,8 @@ export function WikiView(props: {
 
   const [items, setItems] = useState<CatalogItem[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsReport | null>(null);
+  const [mfBundle, setMfBundle] = useState<MetaForgeBundle | null>(null);
+  const [subTab, setSubTab] = useState<WikiSubTab>("items");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
@@ -496,10 +509,12 @@ export function WikiView(props: {
     Promise.all([
       api.searchCatalogItems(undefined, undefined, 2000).catch(() => [] as CatalogItem[]),
       api.getAnalytics(includeDemo, null).catch(() => null),
-    ]).then(([catalogList, report]) => {
+      api.getMetaForgeBundle().catch(() => null),
+    ]).then(([catalogList, report, bundle]) => {
       if (!active) return;
       setItems(catalogList);
       setAnalytics(report);
+      if (bundle) setMfBundle(bundle);
       setLoading(false);
     });
     return () => {
@@ -512,8 +527,12 @@ export function WikiView(props: {
     try {
       const status = await api.syncCatalog(true);
       onCatalogSynced(status);
-      const fresh = await api.searchCatalogItems(undefined, undefined, 2000);
+      const [fresh, bundle] = await Promise.all([
+        api.searchCatalogItems(undefined, undefined, 2000),
+        api.getMetaForgeBundle().catch(() => null),
+      ]);
       setItems(fresh);
+      if (bundle) setMfBundle(bundle);
       showToast(
         "success",
         `Synced ${status.item_count} items${status.game_build ? ` (${status.game_build})` : ""}`
@@ -665,6 +684,37 @@ export function WikiView(props: {
     }
   };
 
+  const handleSetUnlockGoal = async (entry: ProgressionUnlockEntry) => {
+    const targetCost = entry.cash > 0 ? entry.cash : 1000;
+    const roleCap = entry.role
+      ? entry.role.charAt(0).toUpperCase() + entry.role.slice(1)
+      : null;
+    const goal: UnlockGoal = {
+      id:
+        typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `goal-${Date.now()}`,
+      name: entry.name,
+      item_id: entry.id,
+      category: entry.tab,
+      slot: entry.subcategory ?? null,
+      target_cost: targetCost,
+      unlock_role: roleCap,
+      unlock_level: entry.level > 0 ? entry.level : null,
+      is_active: true,
+      created_at: new Date().toISOString(),
+    };
+    try {
+      await api.saveGoal(goal);
+      showToast(
+        "success",
+        `Active unlock goal set: ${entry.name} (${formatCash(targetCost)})`
+      );
+    } catch (err) {
+      showToast("error", `Failed to save goal: ${String(err)}`);
+    }
+  };
+
   return (
     <div className="h-full flex flex-col p-6 gap-4 max-w-[1600px] mx-auto">
       {/* Header */}
@@ -748,6 +798,116 @@ export function WikiView(props: {
         </div>
       </div>
 
+      {/* Wiki Sub-Navigation Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-zinc-900/75 border border-zinc-800 p-1.5">
+        <div className="flex flex-wrap items-center gap-1">
+          {(
+            [
+              { id: "items", label: "Items & Gear", icon: Package },
+              { id: "ballistics", label: "Ballistics & TTK", icon: Crosshair },
+              { id: "economy", label: "Cash & XP Payouts", icon: DollarSign },
+              { id: "patches", label: "Patch Notes & Diffs", icon: FileDiff },
+              { id: "progression", label: "Progression & Ranks", icon: Award },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? "bg-sky-400/18 text-sky-300 border border-sky-400/40"
+                    : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 border border-transparent"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <a
+          href="https://metaforge.app/wardogs"
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-mono text-zinc-400 hover:text-sky-300 transition-colors"
+        >
+          <span>Data by MetaForge</span>
+          <ExternalLink className="h-2.5 w-2.5" />
+        </a>
+      </div>
+
+      {subTab === "ballistics" && (
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+          {mfBundle?.ballistics ? (
+            <BallisticsTtkPanel
+              ballistics={mfBundle.ballistics}
+              catalogItems={items}
+            />
+          ) : (
+            <MetaForgeSyncPrompt
+              title="Ballistics & TTK Calculator"
+              syncing={syncing}
+              onSync={handleSyncPatchStats}
+            />
+          )}
+        </div>
+      )}
+
+      {subTab === "economy" && (
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+          {mfBundle?.economy ? (
+            <EconomyPayoutsPanel economy={mfBundle.economy} />
+          ) : (
+            <MetaForgeSyncPrompt
+              title="Cash & XP Payout Rules"
+              syncing={syncing}
+              onSync={handleSyncPatchStats}
+            />
+          )}
+        </div>
+      )}
+
+      {subTab === "patches" && (
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+          {mfBundle?.changelog || mfBundle?.patch_notes ? (
+            <PatchNotesPanel
+              changelog={mfBundle.changelog}
+              patchNotes={mfBundle.patch_notes}
+            />
+          ) : (
+            <MetaForgeSyncPrompt
+              title="Patch Notes & Build Diffs"
+              syncing={syncing}
+              onSync={handleSyncPatchStats}
+            />
+          )}
+        </div>
+      )}
+
+      {subTab === "progression" && (
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+          {mfBundle?.progression ? (
+            <ProgressionPanel
+              progression={mfBundle.progression}
+              onSetUnlockGoal={handleSetUnlockGoal}
+            />
+          ) : (
+            <MetaForgeSyncPrompt
+              title="Role Progression & Unlock Trees"
+              syncing={syncing}
+              onSync={handleSyncPatchStats}
+            />
+          )}
+        </div>
+      )}
+
+      {subTab === "items" && (
+      <>
       {/* Top Filter & Sort Bar */}
       <div className="rounded-xl bg-zinc-900/85 border border-zinc-800 p-3 space-y-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -999,6 +1159,46 @@ export function WikiView(props: {
           )}
         </div>
       </div>
+      </>
+      )}
+    </div>
+  );
+}
+
+function MetaForgeSyncPrompt({
+  title,
+  syncing,
+  onSync,
+}: {
+  title: string;
+  syncing: boolean;
+  onSync: () => void;
+}) {
+  return (
+    <div className="rounded-xl bg-zinc-900/85 border border-zinc-800 p-8 text-center space-y-3">
+      <div className="text-sm font-semibold text-zinc-100">{title}</div>
+      <p className="text-xs text-zinc-400 max-w-md mx-auto">
+        Click <span className="text-zinc-200 font-medium">Sync Patch Stats</span> to fetch and
+        cache the latest WARDOGS data from{" "}
+        <a
+          href="https://metaforge.app/wardogs"
+          target="_blank"
+          rel="noreferrer"
+          className="text-sky-400 hover:underline"
+        >
+          MetaForge
+        </a>{" "}
+        locally in SQLite.
+      </p>
+      <button
+        type="button"
+        disabled={syncing}
+        onClick={onSync}
+        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/40 text-xs font-semibold text-sky-300 transition-colors disabled:opacity-50 cursor-pointer"
+      >
+        <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+        <span>{syncing ? "Syncing..." : "Sync Patch & MetaForge Data"}</span>
+      </button>
     </div>
   );
 }
@@ -1024,6 +1224,13 @@ function SingleItemDetail({
   const wikiVerified = stats.wikiVerified === true;
   const wikiUnverified = stats.wikiVerified === false;
   const wikiUrl = asStr(stats.wikiUrl);
+  const metaforgeSlug = asStr(stats.metaforgeSlug);
+  const flavor = asStr(stats.flavor);
+  const limitedGearBanned = stats.limitedGearBanned === true;
+  const unlockTotalXp = asNum(stats.unlockTotalXp);
+  const multiUnlocks = Array.isArray(stats.unlocks)
+    ? (stats.unlocks as { role?: string; level?: number; cash?: number }[])
+    : [];
 
   const { itemStat, vehicleStat } = findPersonalRecord(item, analytics);
 
@@ -1074,12 +1281,33 @@ function SingleItemDetail({
                   <ExternalLink className="h-2.5 w-2.5" />
                 </a>
               )}
+              {metaforgeSlug && (
+                <a
+                  href={`https://metaforge.app/wardogs/database/item/${metaforgeSlug}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-950 hover:bg-zinc-800 border border-zinc-700 hover:border-sky-400/45 text-[10px] font-mono text-zinc-300 hover:text-sky-300 transition-colors"
+                >
+                  <span>MetaForge</span>
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </a>
+              )}
+              {limitedGearBanned && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[10px] font-mono font-semibold text-rose-300">
+                  Limited Gear Banned
+                </span>
+              )}
             </div>
             {item.subtitle && (
               <div className="text-xs text-zinc-400 mt-0.5">{item.subtitle}</div>
             )}
+            {flavor && (
+              <p className="text-[11px] italic text-zinc-400 mt-1.5 leading-relaxed max-w-2xl">
+                "{flavor}"
+              </p>
+            )}
             {description && (
-              <p className="text-xs text-zinc-300/90 mt-2 leading-relaxed max-w-2xl">
+              <p className="text-xs text-zinc-300/90 mt-1.5 leading-relaxed max-w-2xl whitespace-pre-line">
                 {description}
               </p>
             )}
@@ -1125,9 +1353,16 @@ function SingleItemDetail({
               : "None"
           }
           sub={
-            item.unlock_cost && item.unlock_cost > 0
-              ? `Unlock Cost: ${formatCash(item.unlock_cost)}`
-              : undefined
+            [
+              item.unlock_cost && item.unlock_cost > 0
+                ? `Unlock: ${formatCash(item.unlock_cost)}`
+                : null,
+              unlockTotalXp && unlockTotalXp > 0
+                ? `${unlockTotalXp.toLocaleString()} XP`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ") || undefined
           }
         />
         <StatTile
@@ -1140,6 +1375,23 @@ function SingleItemDetail({
           sub={item.tags.length > 0 ? item.tags.slice(0, 2).join(" · ") : undefined}
         />
       </div>
+
+      {/* Multi-Role Unlock Tracks (from MetaForge) */}
+      {multiUnlocks.length > 1 && (
+        <div className="rounded-lg bg-zinc-950/60 border border-zinc-800/80 px-3 py-2 flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 mr-1">
+            Unlock Tracks:
+          </span>
+          {multiUnlocks.map((u, i) => (
+            <span
+              key={`${u.role}-${u.level}-${i}`}
+              className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-mono text-zinc-300"
+            >
+              {u.role} Lv.{u.level}
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Category-Specific Stat Panel */}
       {cat === "weapon" && <WeaponStatsPanel stats={stats} />}
@@ -1392,6 +1644,21 @@ function WeaponStatsPanel({ stats }: { stats: AnyStats }) {
           </div>
         </div>
       )}
+
+      {Array.isArray(stats.recoilPattern) && stats.recoilPattern.length >= 2 && (
+        <div className="rounded-xl bg-zinc-950/75 border border-zinc-800/80 p-3.5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+              Recoil Pattern ({stats.recoilPattern.length} shots)
+            </span>
+            <span className="text-[10px] font-mono text-zinc-500">
+              <span className="text-emerald-400">●</span> Start ·{" "}
+              <span className="text-rose-400">●</span> End
+            </span>
+          </div>
+          <RecoilPatternSvg points={stats.recoilPattern} className="w-full h-36" />
+        </div>
+      )}
     </div>
   );
 }
@@ -1399,6 +1666,10 @@ function WeaponStatsPanel({ stats }: { stats: AnyStats }) {
 function AttachmentStatsPanel({ stats }: { stats: AnyStats }) {
   const weaponMods = parseModifiers(stats.modifiers);
   const charMods = parseModifiers(stats.characterModifiers);
+  const fits = asStrArray(stats.fits);
+  const effects = Array.isArray(stats.effects)
+    ? (stats.effects as { label?: string; magnitude?: number; benefit?: boolean }[])
+    : [];
 
   return (
     <div className="space-y-4">
@@ -1409,16 +1680,53 @@ function AttachmentStatsPanel({ stats }: { stats: AnyStats }) {
         </h3>
       </div>
 
+      {effects.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {effects.map((ef, idx) => (
+            <span
+              key={`${ef.label}-${idx}`}
+              className={`px-2 py-0.5 rounded text-[11px] font-mono border ${
+                ef.benefit
+                  ? "bg-emerald-500/12 text-emerald-300 border-emerald-500/30"
+                  : "bg-rose-500/12 text-rose-300 border-rose-500/30"
+              }`}
+            >
+              {ef.benefit ? "+" : "−"}
+              {ef.magnitude ? "·".repeat(Math.min(3, ef.magnitude)) + " " : " "}
+              {ef.label}
+            </span>
+          ))}
+        </div>
+      )}
+
       {weaponMods.length === 0 && charMods.length === 0 ? (
         <div className="rounded-lg bg-zinc-950/60 border border-zinc-800/80 p-4 text-xs text-zinc-500">
           No modifier data synced for this attachment yet. Click{" "}
-          <span className="text-zinc-300 font-medium">Sync Patch Stats</span> to pull latest{" "}
-          <span className="font-mono">attachments.json</span> stats.
+          <span className="text-zinc-300 font-medium">Sync Patch Stats</span> to pull latest
+          attachment stats from MetaForge.
         </div>
       ) : (
         <div className="space-y-4">
           <ModifierList title="Weapon Modifiers" modifiers={weaponMods} />
           <ModifierList title="Character Modifiers" modifiers={charMods} />
+        </div>
+      )}
+
+      {fits.length > 0 && (
+        <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/80 p-3">
+          <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 mb-1.5">
+            Compatible Weapons ({fits.length})
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {fits.map((slug) => (
+              <span
+                key={slug}
+                className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-300 uppercase"
+              >
+                {slug.replace(/-/g, " ")}
+              </span>
+            ))}
+          </div>
         </div>
       )}
     </div>
@@ -1646,6 +1954,53 @@ function VehicleStatsPanel({ stats }: { stats: AnyStats }) {
           )}
         </div>
       </div>
+
+      {/* MetaForge Vehicle Components & Damage Protection */}
+      {(Array.isArray(stats.components) && stats.components.length > 0) ||
+      (Array.isArray(stats.protection) && stats.protection.length > 0) ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {Array.isArray(stats.components) && stats.components.length > 0 && (
+            <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/80 p-3">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 mb-1.5">
+                Damageable Components
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {asStrArray(stats.components).map((comp) => (
+                  <span
+                    key={comp}
+                    className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-mono text-zinc-300"
+                  >
+                    {comp}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {Array.isArray(stats.protection) && stats.protection.length > 0 && (
+            <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/80 p-3">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 mb-1.5">
+                Ballistic Protection
+              </div>
+              <div className="space-y-1">
+                {(stats.protection as { sources?: string[]; percent?: number }[]).map((p, i) => (
+                  <div
+                    key={i}
+                    className="flex items-center justify-between text-[11px] font-mono"
+                  >
+                    <span className="text-zinc-300">
+                      {(p.sources ?? []).join(", ")}
+                    </span>
+                    <span className="text-emerald-400 font-semibold">
+                      {p.percent ?? 0}% dmg
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -1103,7 +1103,16 @@ export function SettingsView(props: {
             </div>
 
             <div className="text-[11px] text-zinc-400 pt-2 border-t border-zinc-800/80 leading-relaxed">
-              Game item stats, icons, and patch data powered by{" "}
+              Game database, ballistics, economy rules, progression &amp; patch diffs powered by{" "}
+              <a
+                href="https://metaforge.app/wardogs"
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-sky-400 hover:underline"
+              >
+                MetaForge
+              </a>{" "}
+              and{" "}
               <span className="font-mono text-zinc-200">
                 warpuppies/wardogs-data
               </span>{" "}

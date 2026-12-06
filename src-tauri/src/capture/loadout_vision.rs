@@ -1182,7 +1182,7 @@ mod tests {
         };
         let bytes = std::fs::read(&path).expect("failed reading test inventory image");
         let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-        let (_, catalog, _) = crate::catalog::sync_catalog_from_remote(true)
+        let (_, catalog, _, _) = crate::catalog::sync_catalog_from_remote(true)
             .await
             .expect("catalog sync failed");
         let res = crate::capture::scan_loadout_image_base64(&b64, true, &catalog)

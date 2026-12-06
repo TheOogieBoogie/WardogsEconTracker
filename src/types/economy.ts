@@ -402,3 +402,212 @@ export interface AppDataSummary {
   life_count: number;
   event_count: number;
 }
+
+// ── MetaForge WARDOGS API Types ──────────────────────────────────────────────
+
+export interface BallisticsHitLocation {
+  key: string;
+  label: string;
+}
+
+export interface BallisticsRound {
+  key: string;
+  label: string;
+}
+
+export interface BallisticsArmour {
+  id: string;
+  name: string;
+  slug: string;
+  icon?: string;
+  slot: "armor" | "helmet" | string;
+  tier: string;
+  reduction: number;
+  durability: number;
+  covers: string[];
+}
+
+export interface BallisticsCombatEntry {
+  bare: number;
+  penScalar: number;
+  vsTier: Record<string, number>;
+  plateArmor?: number;
+  plateHelmet?: number;
+}
+
+export interface BallisticsCalibre {
+  key: string;
+  label: string;
+  baseDamage: number;
+  mass?: number;
+  diameter?: number;
+  dragModel?: string;
+  dragCoefficient?: number;
+  armourClass?: string;
+  loads?: string[];
+  combat?: Record<string, BallisticsCombatEntry>;
+}
+
+export interface BallisticsWeapon {
+  id: string;
+  slug: string;
+  name: string;
+  subcategory: string;
+  weaponClass?: string;
+  calibre: string;
+  supportedCalibres?: string[];
+  roundsPerMinute?: number;
+  fireModes?: string[];
+  muzzleVelocity?: number;
+  effectiveRange?: number;
+  accuracyMoa?: number;
+  falloff?: number[][];
+  recoilPattern?: { x: number; y: number }[];
+  magSize?: number;
+}
+
+export interface BallisticsData {
+  generatedAt?: string;
+  assumedHealth: number;
+  hitLocations: BallisticsHitLocation[];
+  hitboxes: Record<string, Record<string, number>>;
+  rounds: BallisticsRound[];
+  armour: BallisticsArmour[];
+  calibres: Record<string, BallisticsCalibre>;
+  weapons: BallisticsWeapon[];
+}
+
+export interface EconomyActionSummary {
+  tag: string;
+  group: string;
+  family: string;
+  player_label: string;
+  slug: string | null;
+  base_cash: number | null;
+  cz_cash: number | null;
+  hz_cash: number | null;
+  base_xp: number | null;
+  cz_xp: number | null;
+  hz_xp: number | null;
+  bonuses: string[];
+  diminish_note: string | null;
+}
+
+export interface EconomyPlacement {
+  xpFactors?: { first?: number; second?: number; third?: number };
+  cashFactors?: { first?: number; second?: number; third?: number };
+  flatCash?: { first?: number; second?: number; third?: number };
+}
+
+export interface EconomyData {
+  generated_at: string | null;
+  actions: EconomyActionSummary[];
+  placement: EconomyPlacement | null;
+}
+
+export interface ProgressionLevel {
+  level: number;
+  total_xp: number;
+  xp_from_previous: number;
+}
+
+export interface ProgressionRoleSummary {
+  id: string;
+  name: string;
+  max_level: number;
+  total_xp_to_max: number;
+  levels: ProgressionLevel[];
+}
+
+export interface ProgressionUnlockEntry {
+  id: string;
+  slug: string | null;
+  name: string;
+  tab: string;
+  subcategory: string | null;
+  role: string;
+  level: number;
+  total_xp: number;
+  cash: number;
+  in_database: boolean;
+  other_tracks: { role: string; level: number }[];
+}
+
+export interface ProgressionData {
+  generated_at: string | null;
+  roles: ProgressionRoleSummary[];
+  unlocks: ProgressionUnlockEntry[];
+}
+
+export interface ChangelogBuildSummary {
+  build: string;
+  slug: string;
+  date: string;
+  title: string;
+  previous?: string;
+  previousDate?: string;
+  added: number;
+  removed: number;
+  changed: number;
+}
+
+export interface ChangelogItemDiff {
+  id: string;
+  name: string;
+  tab?: string;
+  slug?: string;
+  subcategory?: string;
+  changes?: {
+    source?: string;
+    path: string;
+    from: unknown;
+    to: unknown;
+  }[];
+}
+
+export interface ChangelogData {
+  builds?: ChangelogBuildSummary[];
+  current?: {
+    build?: string;
+    slug?: string;
+    date?: string;
+    title?: string;
+    previous?: string;
+    added?: ChangelogItemDiff[];
+    removed?: ChangelogItemDiff[];
+    changed?: ChangelogItemDiff[];
+  };
+}
+
+export interface PatchNoteEntry {
+  slug?: string;
+  kind?: string;
+  title: string;
+  url: string;
+  postedAt?: string;
+}
+
+export interface PatchNotesData {
+  notes?: PatchNoteEntry[];
+  posts?: PatchNoteEntry[];
+}
+
+export interface MetaForgeBundle {
+  synced_at: string | null;
+  build_title: string | null;
+  ballistics: BallisticsData | null;
+  economy: EconomyData | null;
+  progression: ProgressionData | null;
+  changelog: ChangelogData | null;
+  patch_notes: PatchNotesData | null;
+  vehicles: Record<string, unknown> | null;
+}
+
+export interface SteamPlayersSnapshot {
+  now: number;
+  peak_24h: number;
+  all_time_peak: number;
+  all_time_day: string | null;
+  points: { ts: number; players: number }[];
+  fetched_at: number;
+}

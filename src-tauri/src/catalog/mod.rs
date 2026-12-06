@@ -1,3 +1,5 @@
+pub mod metaforge;
+
 use crate::db::{CatalogItem, Database, RewardRates};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -1096,10 +1098,10 @@ pub fn backfill_from_wiki_and_siblings(
 
 pub async fn sync_catalog_from_remote(
     force: bool,
-) -> Result<(String, Vec<CatalogItem>, RewardRates), String> {
+) -> Result<(String, Vec<CatalogItem>, RewardRates, metaforge::MetaForgeBundle), String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
-        .user_agent("WardogsEconTracker/0.1")
+        .user_agent(metaforge::APP_USER_AGENT)
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -1115,7 +1117,7 @@ pub async fn sync_catalog_from_remote(
         .await
         .map_err(|e| format!("Invalid index.json: {e}"))?;
 
-    let game_build = idx.game_build.unwrap_or_else(|| "unknown".into());
+    let mut game_build = idx.game_build.unwrap_or_else(|| "unknown".into());
     let _ = force;
 
     let (
@@ -1128,6 +1130,7 @@ pub async fn sync_catalog_from_remote(
         attachments_res,
         wiki_titles,
         wiki_meta,
+        mf_payload,
     ) = tokio::join!(
         client.get(format!("{WARDOGS_DATA_BASE}/items.json")).send(),
         client.get(format!("{WARDOGS_DATA_BASE}/weapons.json")).send(),
@@ -1138,6 +1141,7 @@ pub async fn sync_catalog_from_remote(
         client.get(format!("{WARDOGS_DATA_BASE}/attachments.json")).send(),
         fetch_wardogs_wiki_titles(&client),
         fetch_wardogs_wiki_itemdata(&client),
+        metaforge::fetch_metaforge_sync(&client),
     );
 
     let items_txt = items_res
@@ -1180,8 +1184,26 @@ pub async fn sync_catalog_from_remote(
     )?;
     backfill_from_wiki_and_siblings(&mut items, &wiki_meta);
     enrich_items_with_wiki(&mut items, &wiki_titles, &wiki_meta);
-    let reward_rates = parse_reward_rates(&rewards_txt);
-    Ok((game_build, items, reward_rates))
+
+    let mf_bundle = metaforge::build_bundle_from_payload(&mf_payload);
+    metaforge::enrich_items_with_metaforge(
+        &mut items,
+        mf_payload.database_json.as_deref(),
+        mf_payload.attachment_stats_json.as_deref(),
+        mf_payload.ballistics_json.as_deref(),
+        mf_payload.vehicles_json.as_deref(),
+        mf_bundle.progression.as_ref(),
+    );
+    if let Some(ref bt) = mf_bundle.build_title {
+        game_build = bt.clone();
+    }
+
+    let mut reward_rates = parse_reward_rates(&rewards_txt);
+    if let Some(ref econ) = mf_bundle.economy {
+        metaforge::apply_economy_to_reward_rates(econ, &mut reward_rates);
+    }
+
+    Ok((game_build, items, reward_rates, mf_bundle))
 }
 
 pub fn store_synced_catalog(
@@ -1536,7 +1558,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_live_wardogs_data_sync_parses_all_items() {
-        let (game_build, items, reward_rates) = sync_catalog_from_remote(true).await.unwrap();
+        let (game_build, items, reward_rates, _mf_bundle) =
+            sync_catalog_from_remote(true).await.unwrap();
         assert!(!game_build.is_empty());
         assert!(items.len() > 200, "Expected >200 live items, got {}", items.len());
         assert!(items.iter().any(|i| i.category == "weapon" && i.price > 0));

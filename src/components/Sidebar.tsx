@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -10,8 +11,14 @@ import {
   ScanLine,
   Settings,
   Unlock,
+  Users,
 } from "lucide-react";
-import type { CatalogStatus, LiveStateSnapshot } from "../types/economy";
+import { api } from "../lib/tauri";
+import type {
+  CatalogStatus,
+  LiveStateSnapshot,
+  SteamPlayersSnapshot,
+} from "../types/economy";
 
 export type AppTab =
   | "live"
@@ -59,6 +66,26 @@ export function Sidebar({
   const captureRunning = liveState?.capture_running ?? false;
   const overlayVisible = liveState?.overlay_visible ?? false;
   const overlayLocked = liveState?.overlay_locked ?? true;
+
+  const [steamPlayers, setSteamPlayers] = useState<SteamPlayersSnapshot | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const load = () => {
+      api
+        .getSteamPlayers()
+        .then((snap) => {
+          if (active && snap.now > 0) setSteamPlayers(snap);
+        })
+        .catch(() => {});
+    };
+    load();
+    const timer = window.setInterval(load, 300_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   return (
     <aside className="w-64 shrink-0 bg-zinc-950 border-r border-zinc-800/90 flex flex-col justify-between p-4 select-none">
@@ -181,6 +208,21 @@ export function Sidebar({
               <span>Gear Catalog</span>
               <span className="font-mono tabular-nums text-zinc-400">
                 {catalogStatus.item_count} items
+              </span>
+            </div>
+          )}
+
+          {steamPlayers && steamPlayers.now > 0 && (
+            <div
+              className="flex items-center justify-between text-[11px] pt-1 border-t border-zinc-800/80 text-zinc-500"
+              title={`24h Peak: ${steamPlayers.peak_24h.toLocaleString()} · All-Time Peak: ${steamPlayers.all_time_peak.toLocaleString()} (via MetaForge)`}
+            >
+              <span className="inline-flex items-center gap-1">
+                <Users className="h-3 w-3 text-sky-400" />
+                <span>Steam Online</span>
+              </span>
+              <span className="font-mono tabular-nums text-sky-300 font-semibold">
+                {steamPlayers.now.toLocaleString()}
               </span>
             </div>
           )}

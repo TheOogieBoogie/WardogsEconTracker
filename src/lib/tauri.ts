@@ -11,6 +11,7 @@ import type {
   KitPreset,
   LiveStateSnapshot,
   LoadoutScanResult,
+  MetaForgeBundle,
   MonitorInfo,
   MonitorScreenshot,
   OcrConfig,
@@ -20,13 +21,16 @@ import type {
   RoiRect,
   SessionDetail,
   SessionSummary,
+  SteamPlayersSnapshot,
   UnlockGoal,
 } from "../types/economy";
 
 export const api = {
-  // Catalog
+  // Catalog & MetaForge
   syncCatalog: (force = false) => invoke<CatalogStatus>("sync_catalog", { force }),
   getCatalogStatus: () => invoke<CatalogStatus>("get_catalog_status"),
+  getMetaForgeBundle: () => invoke<MetaForgeBundle>("get_metaforge_bundle"),
+  getSteamPlayers: () => invoke<SteamPlayersSnapshot>("get_steam_players"),
   searchCatalogItems: (query?: string, category?: string, limit = 150) =>
     invoke<CatalogItem[]>("search_catalog_items", {
       query: query ?? null,

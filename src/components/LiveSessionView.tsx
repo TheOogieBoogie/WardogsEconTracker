@@ -36,6 +36,7 @@ import { api, formatCash, formatDuration } from "../lib/tauri";
 import type {
   KitItemEntry,
   LiveStateSnapshot,
+  ProgressionData,
   UnlockGoal,
 } from "../types/economy";
 import { EventTypeIcon, ItemIcon } from "./ItemIcon";
@@ -133,6 +134,7 @@ export function LiveSessionView({
 
   // Unlock & Cash Goal Tracker state
   const [goals, setGoals] = useState<UnlockGoal[]>([]);
+  const [progression, setProgression] = useState<ProgressionData | null>(null);
   const [showCustomGoalForm, setShowCustomGoalForm] = useState(false);
   const [customGoalName, setCustomGoalName] = useState("");
   const [customGoalCost, setCustomGoalCost] = useState("");
@@ -156,6 +158,21 @@ export function LiveSessionView({
       active = false;
     };
   }, [liveState?.active_goal?.id]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getMetaForgeBundle()
+      .then((bundle) => {
+        if (active && bundle.progression) {
+          setProgression(bundle.progression);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const runAction = async (
     key: string,
@@ -588,12 +605,34 @@ export function LiveSessionView({
                     <span className="text-[10px] font-mono uppercase tracking-wider text-amber-400">
                       Active Goal
                     </span>
-                    {(activeGoal.unlock_role || activeGoal.unlock_level) && (
-                      <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
-                        {activeGoal.unlock_role ?? "Role"}
-                        {activeGoal.unlock_level ? ` Lv.${activeGoal.unlock_level}` : ""}
-                      </span>
-                    )}
+                    {(activeGoal.unlock_role || activeGoal.unlock_level) && (() => {
+                      const xpReq = (() => {
+                        if (!progression) return null;
+                        if (activeGoal.item_id) {
+                          const byItem = progression.unlocks.find(
+                            (u) => u.id.toLowerCase() === activeGoal.item_id?.toLowerCase()
+                          );
+                          if (byItem && byItem.total_xp > 0) return byItem.total_xp;
+                        }
+                        if (activeGoal.unlock_role && activeGoal.unlock_level) {
+                          const role = progression.roles.find(
+                            (r) =>
+                              r.id.toLowerCase() === activeGoal.unlock_role?.toLowerCase() ||
+                              r.name.toLowerCase() === activeGoal.unlock_role?.toLowerCase()
+                          );
+                          const lvl = role?.levels.find((l) => l.level === activeGoal.unlock_level);
+                          if (lvl && lvl.total_xp > 0) return lvl.total_xp;
+                        }
+                        return null;
+                      })();
+                      return (
+                        <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
+                          {activeGoal.unlock_role ?? "Role"}
+                          {activeGoal.unlock_level ? ` Lv.${activeGoal.unlock_level}` : ""}
+                          {xpReq ? ` · ${xpReq.toLocaleString()} XP` : ""}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="truncate text-sm font-semibold text-zinc-100">
                     {activeGoal.name}

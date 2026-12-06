@@ -45,6 +45,7 @@ pub struct AppState {
     pub db: Mutex<Database>,
     pub tracker: Mutex<TrackerEngine>,
     pub capture_stop: Mutex<Option<Arc<AtomicBool>>>,
+    pub steam_players_cache: Mutex<Option<(std::time::Instant, catalog::metaforge::SteamPlayersSnapshot)>>,
 }
 
 fn emit_live_state(app: &AppHandle, snap: &LiveStateSnapshot) {
@@ -64,10 +65,52 @@ async fn sync_catalog(force: bool, state: State<'_, AppState>) -> Result<Catalog
         }
     }
 
-    let (game_build, items, reward_rates) = catalog::sync_catalog_from_remote(force).await?;
+    let (game_build, items, reward_rates, mf_bundle) =
+        catalog::sync_catalog_from_remote(force).await?;
     let mut db = state.db.lock().map_err(|e| e.to_string())?;
     db.save_reward_rates(&reward_rates)?;
+    catalog::metaforge::store_metaforge_bundle(&db, &mf_bundle)?;
     catalog::store_synced_catalog(&mut db, &game_build, &items)
+}
+
+#[tauri::command]
+fn get_metaforge_bundle(
+    state: State<'_, AppState>,
+) -> Result<catalog::metaforge::MetaForgeBundle, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    Ok(catalog::metaforge::load_metaforge_bundle(&db))
+}
+
+#[tauri::command]
+async fn get_steam_players(
+    state: State<'_, AppState>,
+) -> Result<catalog::metaforge::SteamPlayersSnapshot, String> {
+    let cached = {
+        let guard = state.steam_players_cache.lock().map_err(|e| e.to_string())?;
+        guard.clone()
+    };
+
+    if let Some((ts, snap)) = &cached {
+        if ts.elapsed() < Duration::from_secs(300) {
+            return Ok(snap.clone());
+        }
+    }
+
+    match catalog::metaforge::fetch_steam_players().await {
+        Ok(fresh) => {
+            if let Ok(mut guard) = state.steam_players_cache.lock() {
+                *guard = Some((std::time::Instant::now(), fresh.clone()));
+            }
+            Ok(fresh)
+        }
+        Err(err) => {
+            if let Some((_, stale)) = cached {
+                Ok(stale)
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -912,6 +955,7 @@ pub fn run() {
         db: Mutex::new(database),
         tracker: Mutex::new(TrackerEngine::new()),
         capture_stop: Mutex::new(None),
+        steam_players_cache: Mutex::new(None),
     };
 
     tauri::Builder::default()
@@ -982,6 +1026,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             sync_catalog,
             get_catalog_status,
+            get_metaforge_bundle,
+            get_steam_players,
             get_reward_rates,
             list_goals,
             save_goal,
