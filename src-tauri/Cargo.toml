@@ -1,6 +1,6 @@
 [package]
 name = "wardogs-econ-tracker"
-version = "0.1.10"
+version = "0.1.11"
 description = "Live WARDOGS economy and kit profitability tracker"
 authors = ["OogieBoogie"]
 license = "MIT"
