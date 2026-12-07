@@ -15,6 +15,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   overlay_y: null,
   pause_ocr_when_unfocused: true,
   default_include_demo: false,
+  discord_rpc_enabled: true,
+  hotkey_toggle_overlay: "Ctrl+Shift+O",
+  hotkey_toggle_lock: "Ctrl+Shift+L",
+  hotkey_respawn: "Ctrl+Shift+N",
 };
 
 export function OverlayView() {
@@ -196,7 +200,9 @@ export function OverlayView() {
               className="flex items-center gap-1.5 text-[10px] font-mono font-semibold text-amber-400 tracking-wide truncate"
             >
               <Move className="h-3 w-3 shrink-0" />
-              <span className="truncate">DRAG TO MOVE — Ctrl+Shift+L TO LOCK</span>
+              <span className="truncate">
+                DRAG TO MOVE — {(settings.hotkey_toggle_lock || "Ctrl+Shift+L").toUpperCase()} TO LOCK
+              </span>
             </div>
           ) : (
             <div className="flex items-center gap-1.5 min-w-0">

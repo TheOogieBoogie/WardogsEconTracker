@@ -1255,6 +1255,482 @@ pub fn test_ocr_on_png_base64_with_engine(
     test_ocr_on_rgba_with_engine(cropped.as_raw(), rw, rh, invert, catalog, engine)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutoCalibrateResult {
+    pub monitor: Option<MonitorInfo>,
+    pub monitor_index: usize,
+    pub screenshot_png_base64: Option<String>,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub cash_roi: RoiRect,
+    pub cash_feed_roi: RoiRect,
+    pub gear_hud_roi: RoiRect,
+    pub cash_test: OcrTestResult,
+    pub feed_test: OcrTestResult,
+    pub gear_test: OcrTestResult,
+    pub snapped_cash: bool,
+    pub snapped_gear: bool,
+    pub models_auto_downloaded: bool,
+    pub used_engine: String,
+}
+
+fn crop_rgba_region(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> Option<(Vec<u8>, u32, u32)> {
+    if src_w == 0 || src_h == 0 || x >= src_w || y >= src_h {
+        return None;
+    }
+    let cw = w.min(src_w - x);
+    let ch = h.min(src_h - y);
+    if cw == 0 || ch == 0 {
+        return None;
+    }
+    let mut out = vec![0u8; (cw as usize) * (ch as usize) * 4];
+    let src_stride = (src_w as usize) * 4;
+    let dst_stride = (cw as usize) * 4;
+    for row in 0..(ch as usize) {
+        let s_off = ((y as usize + row) * src_stride) + (x as usize * 4);
+        let d_off = row * dst_stride;
+        if s_off + dst_stride <= src.len() {
+            out[d_off..d_off + dst_stride].copy_from_slice(&src[s_off..s_off + dst_stride]);
+        }
+    }
+    Some((out, cw, ch))
+}
+
+fn clamp_frame_rect(
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    frame_w: u32,
+    frame_h: u32,
+) -> (u32, u32, u32, u32) {
+    let cx = x.clamp(0, frame_w.saturating_sub(1) as i32) as u32;
+    let cy = y.clamp(0, frame_h.saturating_sub(1) as i32) as u32;
+    let cw = w.max(8).min(frame_w.saturating_sub(cx)).max(1);
+    let ch = h.max(8).min(frame_h.saturating_sub(cy)).max(1);
+    (cx, cy, cw, ch)
+}
+
+fn run_test_on_frame_rect(
+    rgba: &[u8],
+    frame_w: u32,
+    frame_h: u32,
+    rect: (u32, u32, u32, u32),
+    invert: bool,
+    catalog: &[CatalogItem],
+    engine: OcrEngineMode,
+) -> Result<OcrTestResult, String> {
+    let (crop, cw, ch) = crop_rgba_region(rgba, frame_w, frame_h, rect.0, rect.1, rect.2, rect.3)
+        .ok_or_else(|| "Auto-calibrate crop out of frame bounds".to_string())?;
+    let effective = if engine == OcrEngineMode::SceneText && !scene_ocr::get_status().models_ready {
+        OcrEngineMode::Windows
+    } else {
+        engine
+    };
+    test_ocr_on_rgba_with_engine(&crop, cw, ch, invert, catalog, effective)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn auto_calibrate_frame(
+    rgba: &[u8],
+    frame_w: u32,
+    frame_h: u32,
+    offset_x: i32,
+    offset_y: i32,
+    game_rect_rel: Option<(u32, u32, u32, u32)>,
+    invert: bool,
+    catalog: &[CatalogItem],
+    engine: OcrEngineMode,
+    monitor: Option<MonitorInfo>,
+    monitor_index: usize,
+    screenshot_png_base64: Option<String>,
+    models_auto_downloaded: bool,
+) -> Result<AutoCalibrateResult, String> {
+    if frame_w < 64 || frame_h < 64 {
+        return Err("Captured frame is too small to auto-calibrate.".to_string());
+    }
+
+    let (bx, by, bw, bh) = match game_rect_rel {
+        Some((gx, gy, gw, gh)) if gw >= 640 && gh >= 360 && gx + gw <= frame_w && gy + gh <= frame_h => {
+            (gx, gy, gw, gh)
+        }
+        _ => (0, 0, frame_w, frame_h),
+    };
+
+    let effective_engine =
+        if engine == OcrEngineMode::SceneText && !scene_ocr::get_status().models_ready {
+            OcrEngineMode::Windows
+        } else {
+            engine
+        };
+
+    // Initial 16:9 / game-window aligned defaults
+    let mut cash_rect = clamp_frame_rect(
+        bx as i32 + (bw as f32 * 0.93).round() as i32,
+        by as i32 + (bh as f32 * 0.01).round() as i32,
+        (bw as f32 * 0.068).round() as u32,
+        (bh as f32 * 0.045).round() as u32,
+        frame_w,
+        frame_h,
+    );
+    let mut feed_rect = clamp_frame_rect(
+        bx as i32 + (bw as f32 * 0.865).round() as i32,
+        by as i32 + (bh as f32 * 0.048).round() as i32,
+        (bw as f32 * 0.13).round() as u32,
+        (bh as f32 * 0.145).round() as u32,
+        frame_w,
+        frame_h,
+    );
+    let mut gear_rect = clamp_frame_rect(
+        bx as i32 + (bw as f32 * 0.855).round() as i32,
+        by as i32 + (bh as f32 * 0.82).round() as i32,
+        (bw as f32 * 0.14).round() as u32,
+        (bh as f32 * 0.075).round() as u32,
+        frame_w,
+        frame_h,
+    );
+
+    let mut cash_test = run_test_on_frame_rect(
+        rgba,
+        frame_w,
+        frame_h,
+        cash_rect,
+        invert,
+        catalog,
+        effective_engine,
+    )?;
+    let mut snapped_cash = false;
+
+    // Smart Ultrawide / aspect-ratio snapping: if default 16:9 Cash box missed "$",
+    // scan the top-right HUD strip with DBNet++ + PP-OCRv4 and snap Cash + Feed directly onto it.
+    if cash_test.parsed_cash.is_none() && scene_ocr::get_status().models_ready {
+        let sx = (frame_w as f32 * 0.68).round() as u32;
+        let sy = 0u32;
+        let sw = frame_w.saturating_sub(sx);
+        let sh = (frame_h as f32 * 0.14).round().max(48.0) as u32;
+        if let Some((zone_rgba, zw, zh)) = crop_rgba_region(rgba, frame_w, frame_h, sx, sy, sw, sh) {
+            // Upscale compact HUD strip so DBNet++ cleanly resolves small corner bankroll digits
+            let up_scale: u32 = if zh < 200 && zw <= 640 { 2 } else { 1 };
+            let (det_rgba, det_w, det_h) = if up_scale > 1 {
+                if let Some(src_img) = RgbaImage::from_raw(zw, zh, zone_rgba.clone()) {
+                    let up = resize(
+                        &src_img,
+                        zw * up_scale,
+                        zh * up_scale,
+                        FilterType::CatmullRom,
+                    );
+                    (up.into_raw(), zw * up_scale, zh * up_scale)
+                } else {
+                    (zone_rgba, zw, zh)
+                }
+            } else {
+                (zone_rgba, zw, zh)
+            };
+
+            if let Ok(boxes) = scene_ocr::detect_text_boxes_with_text_rgba(&det_rgba, det_w, det_h)
+            {
+                let mut candidates: Vec<(u32, u32, u32, u32)> = Vec::new();
+                for (tx_u, ty_u, tw_u, th_u, txt) in boxes {
+                    let trimmed = txt.trim();
+                    // Ignore signed cash-feed deltas or negative loadout costs like "+$250" / "-$10,600"
+                    if trimmed.starts_with('+')
+                        || trimmed.starts_with('-')
+                        || trimmed.contains("-$")
+                        || trimmed.contains("+$")
+                    {
+                        continue;
+                    }
+                    if parse_bankroll_strict(trimmed).is_some() {
+                        let tx = tx_u / up_scale;
+                        let ty = ty_u / up_scale;
+                        let tw = (tw_u + up_scale - 1) / up_scale;
+                        let th = (th_u + up_scale - 1) / up_scale;
+                        candidates.push((tx, ty, tw, th));
+                    }
+                }
+                // Sort by top row band first (tolerating vertical bbox jitter on the same HUD row),
+                // then rightmost first so bankroll beats any adjacent loadout cost to its left.
+                candidates.sort_by(|a, b| (a.1 / 28).cmp(&(b.1 / 28)).then_with(|| b.0.cmp(&a.0)));
+
+                for (tx, ty, tw, th) in candidates {
+                    let fx = (sx + tx) as i32;
+                    let fy = (sy + ty) as i32;
+                    let pad_left = (th as f32 * 0.7).max(12.0).round() as i32;
+                    let pad_right = (th as f32 * 0.4).max(8.0).round() as i32;
+                    let pad_y = (th as f32 * 0.45).max(8.0).round() as i32;
+                    let new_cash = clamp_frame_rect(
+                        fx - pad_left,
+                        fy - pad_y,
+                        tw + (pad_left + pad_right) as u32,
+                        th + (pad_y * 2) as u32,
+                        frame_w,
+                        frame_h,
+                    );
+                    let feed_w = ((new_cash.2 as f32 * 2.4).max(bw as f32 * 0.13))
+                        .min(frame_w as f32 * 0.28)
+                        .round() as u32;
+                    let feed_x = (new_cash.0 + new_cash.2).saturating_sub(feed_w) as i32;
+                    let feed_y = (new_cash.1 + new_cash.3 + 2) as i32;
+                    let feed_h = (bh as f32 * 0.145).round() as u32;
+                    let new_feed =
+                        clamp_frame_rect(feed_x, feed_y, feed_w, feed_h, frame_w, frame_h);
+
+                    if let Ok(retested) = run_test_on_frame_rect(
+                        rgba,
+                        frame_w,
+                        frame_h,
+                        new_cash,
+                        invert,
+                        catalog,
+                        effective_engine,
+                    ) {
+                        let raw_trim = retested.raw_text.trim();
+                        let is_signed = raw_trim.starts_with('-')
+                            || raw_trim.starts_with('+')
+                            || raw_trim.contains("-$")
+                            || raw_trim.contains("+$");
+                        if retested.parsed_cash.is_some() && !is_signed {
+                            cash_rect = new_cash;
+                            feed_rect = new_feed;
+                            cash_test = retested;
+                            snapped_cash = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let feed_test = run_test_on_frame_rect(
+        rgba,
+        frame_w,
+        frame_h,
+        feed_rect,
+        invert,
+        catalog,
+        effective_engine,
+    )?;
+
+    let mut gear_test = run_test_on_frame_rect(
+        rgba,
+        frame_w,
+        frame_h,
+        gear_rect,
+        invert,
+        catalog,
+        effective_engine,
+    )?;
+    let mut snapped_gear = false;
+
+    if gear_test.detected_gear.is_none() && scene_ocr::get_status().models_ready {
+        let sx = (frame_w as f32 * 0.68).round() as u32;
+        let sy = (frame_h as f32 * 0.72).round() as u32;
+        let sw = frame_w.saturating_sub(sx);
+        let sh = (frame_h as f32 * 0.25).round().max(64.0) as u32;
+        if let Some((zone_rgba, zw, zh)) = crop_rgba_region(rgba, frame_w, frame_h, sx, sy, sw, sh) {
+            if let Ok(boxes) = scene_ocr::detect_text_boxes_with_text_rgba(&zone_rgba, zw, zh) {
+                if let Some((tx, ty, tw, th, _)) = boxes
+                    .into_iter()
+                    .find(|(_, _, _, _, txt)| parse_hud_gear(txt, catalog).is_some())
+                {
+                    let fx = (sx + tx) as i32;
+                    let fy = (sy + ty) as i32;
+                    let pad_bottom = (th * 2).max(36);
+                    let new_gear = clamp_frame_rect(
+                        fx - 32,
+                        fy - 12,
+                        tw + 64,
+                        th + 12 + pad_bottom,
+                        frame_w,
+                        frame_h,
+                    );
+                    if let Ok(retested) = run_test_on_frame_rect(
+                        rgba,
+                        frame_w,
+                        frame_h,
+                        new_gear,
+                        invert,
+                        catalog,
+                        effective_engine,
+                    ) {
+                        gear_rect = new_gear;
+                        gear_test = retested;
+                        snapped_gear = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let used_engine = match effective_engine {
+        OcrEngineMode::SceneText => "scene_text",
+        OcrEngineMode::Hybrid => "hybrid",
+        OcrEngineMode::Windows => "windows",
+    }
+    .to_string();
+
+    Ok(AutoCalibrateResult {
+        monitor,
+        monitor_index,
+        screenshot_png_base64,
+        image_width: frame_w,
+        image_height: frame_h,
+        cash_roi: RoiRect {
+            x: offset_x + cash_rect.0 as i32,
+            y: offset_y + cash_rect.1 as i32,
+            width: cash_rect.2,
+            height: cash_rect.3,
+        },
+        cash_feed_roi: RoiRect {
+            x: offset_x + feed_rect.0 as i32,
+            y: offset_y + feed_rect.1 as i32,
+            width: feed_rect.2,
+            height: feed_rect.3,
+        },
+        gear_hud_roi: RoiRect {
+            x: offset_x + gear_rect.0 as i32,
+            y: offset_y + gear_rect.1 as i32,
+            width: gear_rect.2,
+            height: gear_rect.3,
+        },
+        cash_test,
+        feed_test,
+        gear_test,
+        snapped_cash,
+        snapped_gear,
+        models_auto_downloaded,
+        used_engine,
+    })
+}
+
+pub fn auto_calibrate_monitor(
+    requested_monitor_index: Option<usize>,
+    invert: bool,
+    catalog: &[CatalogItem],
+    engine: OcrEngineMode,
+    models_auto_downloaded: bool,
+) -> Result<AutoCalibrateResult, String> {
+    let monitors = list_monitors();
+    if monitors.is_empty() {
+        return Err("No monitors detected.".to_string());
+    }
+
+    let gw = detect_wardogs_window();
+    // Auto-pick the monitor containing WARDOGS's window center when WARDOGS is running
+    let chosen_idx = if gw.running && gw.width >= 320 && gw.height >= 240 {
+        let cx = gw.x + gw.width / 2;
+        let cy = gw.y + gw.height / 2;
+        monitors
+            .iter()
+            .position(|m| cx >= m.x && cx < m.x + m.width && cy >= m.y && cy < m.y + m.height)
+            .or(requested_monitor_index)
+            .unwrap_or(0)
+    } else {
+        requested_monitor_index.unwrap_or(0)
+    };
+
+    let monitor = monitors
+        .get(chosen_idx)
+        .or_else(|| monitors.first())
+        .cloned()
+        .ok_or_else(|| "Selected monitor not found.".to_string())?;
+
+    if monitor.width <= 0 || monitor.height <= 0 {
+        return Err(format!(
+            "Monitor '{}' has invalid dimensions {}x{}",
+            monitor.name, monitor.width, monitor.height
+        ));
+    }
+
+    let mw = monitor.width as u32;
+    let mh = monitor.height as u32;
+    let rgba = capture_rect_rgba(monitor.x, monitor.y, mw, mh)?;
+    let png_base64 = encode_rgba_to_png_base64(rgba.clone(), mw, mh)?;
+
+    let game_rect_rel = if gw.running && gw.width >= 640 && gw.height >= 360 {
+        let rx = (gw.x - monitor.x).max(0) as u32;
+        let ry = (gw.y - monitor.y).max(0) as u32;
+        let rw = (gw.width as u32).min(mw.saturating_sub(rx));
+        let rh = (gw.height as u32).min(mh.saturating_sub(ry));
+        if rw >= 640 && rh >= 360 {
+            Some((rx, ry, rw, rh))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    auto_calibrate_frame(
+        &rgba,
+        mw,
+        mh,
+        monitor.x,
+        monitor.y,
+        game_rect_rel,
+        invert,
+        catalog,
+        engine,
+        Some(monitor.clone()),
+        monitor.index,
+        Some(png_base64),
+        models_auto_downloaded,
+    )
+}
+
+pub fn auto_calibrate_png_base64(
+    png_b64: &str,
+    monitor_index: usize,
+    invert: bool,
+    catalog: &[CatalogItem],
+    engine: OcrEngineMode,
+    models_auto_downloaded: bool,
+) -> Result<AutoCalibrateResult, String> {
+    let trimmed = png_b64.trim();
+    let payload = if let Some(rest) = trimmed.strip_prefix("data:") {
+        rest.split_once(',')
+            .map(|(_, b64)| b64.trim())
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+
+    let img_bytes = BASE64_STANDARD
+        .decode(payload)
+        .map_err(|e| format!("Invalid base64 image data: {e}"))?;
+    let img = image::load_from_memory(&img_bytes)
+        .map_err(|e| format!("Failed to decode image: {e}"))?
+        .to_rgba8();
+
+    let w = img.width();
+    let h = img.height();
+
+    auto_calibrate_frame(
+        img.as_raw(),
+        w,
+        h,
+        0,
+        0,
+        None,
+        invert,
+        catalog,
+        engine,
+        None,
+        monitor_index,
+        None,
+        models_auto_downloaded,
+    )
+}
+
 pub fn scan_loadout_roi(
     roi: Option<&RoiRect>,
     monitor_index: usize,
@@ -2868,5 +3344,40 @@ AB -$10
         let white_bgra = vec![255u8; (w * h * 4) as usize];
         let res = run_windows_ocr(&white_bgra, w, h);
         assert!(res.is_ok(), "Windows OCR failed: {:?}", res.err());
+    }
+
+    #[test]
+    fn test_auto_calibrate_snaps_bankroll_on_wardogs_screenshot() {
+        let shot_path = std::path::Path::new(
+            r"C:\Users\koref\.gemini\antigravity\brain\f6b921fe-e3f6-498f-af6b-d2d4c52fdfda\.user_uploaded\media_1796449434129_52638eeb.jpg",
+        );
+        if !shot_path.exists() || !scene_ocr::get_status().models_ready {
+            return;
+        }
+        let img = image::open(shot_path).expect("screenshot should open").to_rgba8();
+        let (w, h) = img.dimensions();
+        let res = auto_calibrate_frame(
+            img.as_raw(),
+            w,
+            h,
+            0,
+            0,
+            None,
+            true,
+            &[],
+            OcrEngineMode::SceneText,
+            None,
+            0,
+            None,
+            false,
+        )
+        .expect("auto_calibrate_frame should succeed");
+
+        assert_eq!(
+            res.cash_test.parsed_cash,
+            Some(15481),
+            "Expected auto-calibrate to read/snap $15,481, got raw={:?}",
+            res.cash_test.raw_text
+        );
     }
 }

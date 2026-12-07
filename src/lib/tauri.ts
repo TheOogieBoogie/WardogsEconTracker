@@ -4,6 +4,7 @@ import type {
   AnalyticsReport,
   AppDataSummary,
   AppSettings,
+  AutoCalibrateResult,
   CatalogItem,
   CatalogStatus,
   GameWindowInfo,
@@ -111,6 +112,18 @@ export const api = {
     }),
   getSceneOcrStatus: () => invoke<SceneOcrStatus>("get_scene_ocr_status"),
   downloadSceneOcrModels: () => invoke<SceneOcrStatus>("download_scene_ocr_models"),
+  autoCalibrateHud: (params: {
+    monitorIndex?: number | null;
+    pngBase64?: string | null;
+    invertForLightText: boolean;
+    ocrEngine?: string | null;
+  }) =>
+    invoke<AutoCalibrateResult>("auto_calibrate_hud", {
+      monitorIndex: params.monitorIndex ?? null,
+      pngBase64: params.pngBase64 ?? null,
+      invertForLightText: params.invertForLightText,
+      ocrEngine: params.ocrEngine ?? null,
+    }),
   saveOcrConfig: (config: OcrConfig) => invoke<void>("save_ocr_config", { config }),
   getOcrConfig: () => invoke<OcrConfig>("get_ocr_config"),
   startLiveCapture: () => invoke<LiveStateSnapshot>("start_live_capture"),
@@ -169,6 +182,8 @@ export const api = {
     listen<LiveStateSnapshot>("economy:state", (ev) => cb(ev.payload)),
   onSettingsUpdated: (cb: (settings: AppSettings) => void): Promise<UnlistenFn> =>
     listen<AppSettings>("settings:updated", (ev) => cb(ev.payload)),
+  onSceneOcrStatus: (cb: (status: SceneOcrStatus) => void): Promise<UnlistenFn> =>
+    listen<SceneOcrStatus>("scene-ocr:status", (ev) => cb(ev.payload)),
 };
 
 export function formatCash(amount: number, showSign = false): string {

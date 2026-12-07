@@ -16,10 +16,13 @@ import {
   Sparkles,
   Trash2,
   Truck,
+  Wand2,
   X,
 } from "lucide-react";
 import { api, formatCash } from "../lib/tauri";
 import type {
+  AppSettings,
+  AutoCalibrateResult,
   GameWindowInfo,
   MonitorInfo,
   OcrConfig,
@@ -49,7 +52,7 @@ const DEFAULT_CONFIG: OcrConfig = {
   poll_interval_ms: 400,
   stability_ticks: 2,
   auto_start_with_game: true,
-  ocr_engine: "windows",
+  ocr_engine: "scene_text",
 };
 
 function rectFromDrag(drag: DragState): RoiRect {
@@ -60,8 +63,11 @@ function rectFromDrag(drag: DragState): RoiRect {
   return { x, y, width, height };
 }
 
-export function CalibratorView(props: { onSaved?: () => void }) {
-  const { onSaved } = props;
+export function CalibratorView(props: {
+  onSaved?: () => void;
+  appSettings?: AppSettings | null;
+}) {
+  const { onSaved, appSettings } = props;
 
   const [config, setConfig] = useState<OcrConfig>(DEFAULT_CONFIG);
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
@@ -81,11 +87,19 @@ export function CalibratorView(props: { onSaved?: () => void }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [capturing, setCapturing] = useState(false);
+  const [autoCalibrating, setAutoCalibrating] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [detectingGame, setDetectingGame] = useState(false);
 
   const [ocrResult, setOcrResult] = useState<OcrTestResult | null>(null);
+  const [autoCalResult, setAutoCalResult] = useState<AutoCalibrateResult | null>(null);
+  const prevBeforeAutoCalRef = useRef<{
+    monitor_index: number;
+    cash_roi: RoiRect | null;
+    cash_feed_roi: RoiRect | null;
+    gear_hud_roi: RoiRect | null;
+  } | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState<boolean>(false);
@@ -93,6 +107,9 @@ export function CalibratorView(props: { onSaved?: () => void }) {
   const [downloadingModels, setDownloadingModels] = useState<boolean>(false);
 
   useEffect(() => {
+    let active = true;
+    let unlistenScene: (() => void) | null = null;
+
     Promise.all([
       api.getOcrConfig(),
       api.listMonitors(),
@@ -100,6 +117,7 @@ export function CalibratorView(props: { onSaved?: () => void }) {
       api.getSceneOcrStatus().catch(() => null),
     ])
       .then(([cfg, mons, gw, scStatus]) => {
+        if (!active) return;
         setConfig(cfg);
         setMonitors(mons);
         setGameWindow(gw);
@@ -108,7 +126,24 @@ export function CalibratorView(props: { onSaved?: () => void }) {
           setShowGuide(true);
         }
       })
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : String(err));
+      });
+
+    api
+      .onSceneOcrStatus((st) => {
+        if (active) setSceneOcrStatus(st);
+      })
+      .then((fn) => {
+        if (active) unlistenScene = fn;
+        else fn();
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      if (unlistenScene) unlistenScene();
+    };
   }, []);
 
   async function handleDownloadSceneModels() {
@@ -319,12 +354,15 @@ export function CalibratorView(props: { onSaved?: () => void }) {
     }
   }
 
-  async function handleSaveCalibration() {
+  async function handleSaveCalibration(overrideConfig?: OcrConfig) {
+    const targetCfg = overrideConfig ?? config;
     setSaving(true);
     setError(null);
     setStatusMessage(null);
     try {
-      await api.saveOcrConfig(config);
+      await api.saveOcrConfig(targetCfg);
+      setAutoCalResult(null);
+      prevBeforeAutoCalRef.current = null;
       setStatusMessage("OCR calibration saved.");
       onSaved?.();
     } catch (err) {
@@ -332,6 +370,65 @@ export function CalibratorView(props: { onSaved?: () => void }) {
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleAutoCalibrate() {
+    setAutoCalibrating(true);
+    setError(null);
+    setStatusMessage(null);
+    prevBeforeAutoCalRef.current = {
+      monitor_index: config.monitor_index,
+      cash_roi: config.cash_roi,
+      cash_feed_roi: config.cash_feed_roi,
+      gear_hud_roi: config.gear_hud_roi,
+    };
+    try {
+      const res = await api.autoCalibrateHud({
+        monitorIndex: config.monitor_index,
+        pngBase64: imageSource === "file" && imageBase64 ? imageBase64 : null,
+        invertForLightText: config.invert_for_light_text,
+        ocrEngine: config.ocr_engine ?? "scene_text",
+      });
+      if (res.screenshot_png_base64) {
+        setImageBase64(res.screenshot_png_base64);
+        setImageMimeType("image/png");
+        setImageSource("monitor");
+        setNaturalSize({ w: res.image_width, h: res.image_height });
+      }
+      setConfig((prev) => ({
+        ...prev,
+        monitor_index: res.monitor_index,
+        cash_roi: res.cash_roi,
+        cash_feed_roi: res.cash_feed_roi,
+        gear_hud_roi: res.gear_hud_roi,
+      }));
+      setOcrResult(res.cash_test);
+      setAutoCalResult(res);
+      if (res.models_auto_downloaded) {
+        api.getSceneOcrStatus().then(setSceneOcrStatus).catch(() => {});
+      }
+    } catch (err) {
+      prevBeforeAutoCalRef.current = null;
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAutoCalibrating(false);
+    }
+  }
+
+  function handleDiscardAutoCalibrate() {
+    const prev = prevBeforeAutoCalRef.current;
+    if (prev) {
+      setConfig((curr) => ({
+        ...curr,
+        monitor_index: prev.monitor_index,
+        cash_roi: prev.cash_roi,
+        cash_feed_roi: prev.cash_feed_roi,
+        gear_hud_roi: prev.gear_hud_roi,
+      }));
+    }
+    prevBeforeAutoCalRef.current = null;
+    setAutoCalResult(null);
+    setStatusMessage("Auto-calibration discarded.");
   }
 
   function roiBoxStyle(roi: RoiRect, isDraft = false) {
@@ -425,52 +522,50 @@ export function CalibratorView(props: { onSaved?: () => void }) {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 text-xs">
             <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/90 p-3 space-y-1">
-              <div className="font-mono text-[10px] font-bold uppercase text-sky-400">
-                1. Borderless &amp; Capture
+              <div className="font-mono text-[10px] font-bold uppercase text-emerald-400">
+                1. 1-Click Auto-Calibrate
               </div>
               <p className="text-zinc-300 leading-relaxed">
                 Run WARDOGS in <strong className="text-zinc-100">Borderless Windowed</strong>{" "}
-                mode with your HUD visible. Pick your game monitor below and click{" "}
-                <strong className="text-emerald-300">Capture Monitor</strong> (or load a screenshot).
+                mode with your HUD visible, then click{" "}
+                <strong className="text-emerald-300">Auto-Calibrate</strong>. It captures your
+                screen, auto-draws &amp; smart-snaps all 3 HUD boxes (including Ultrawide),
+                and tests them in one step.
               </p>
             </div>
 
             <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/90 p-3 space-y-1">
               <div className="font-mono text-[10px] font-bold uppercase text-amber-400">
-                2. Place HUD Boxes
+                2. Review &amp; Save
               </div>
               <p className="text-zinc-300 leading-relaxed">
-                On 16:9 screens, click{" "}
-                <strong className="text-amber-300">Auto-Fill WARDOGS 16:9 HUD</strong>. On
-                Ultrawide, draw tight boxes around <strong className="text-emerald-300">Cash HUD</strong>{" "}
-                (include <code className="font-mono text-zinc-200">$</code>),{" "}
-                <strong className="text-rose-300">Balance Feed</strong>, and{" "}
-                <strong className="text-amber-300">Weapon/Vehicle HUD</strong>.
-              </p>
-            </div>
-
-            <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/90 p-3 space-y-1">
-              <div className="font-mono text-[10px] font-bold uppercase text-emerald-400">
-                3. Test &amp; Save
-              </div>
-              <p className="text-zinc-300 leading-relaxed">
-                Click <strong className="text-zinc-100">Test OCR on Active Box</strong> for each
-                tab to confirm clean readings, keep <strong className="text-zinc-100">Invert Light Text</strong>{" "}
-                ON, then click <strong className="text-emerald-300">Save Calibration</strong>.
+                Confirm your bankroll (<code className="font-mono text-zinc-200">$</code>) reads
+                cleanly in the preview dialog, then click{" "}
+                <strong className="text-emerald-300">Save Calibration</strong> — or click{" "}
+                <strong className="text-zinc-100">Adjust Manually</strong> to drag-tweak any box.
               </p>
             </div>
 
             <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/90 p-3 space-y-1">
               <div className="font-mono text-[10px] font-bold uppercase text-violet-400">
-                4. Capture Sessions
+                3. Play &amp; Hotkeys
               </div>
               <p className="text-zinc-300 leading-relaxed">
-                Go to <strong className="text-zinc-100">Live Session → Start Live OCR</strong>.
-                Press <kbd className="font-mono px-1 rounded bg-zinc-900 border border-zinc-700 text-sky-300">Ctrl+Shift+O</kbd>{" "}
-                for the overlay, <kbd className="font-mono px-1 rounded bg-zinc-900 border border-zinc-700 text-sky-300">Ctrl+Shift+L</kbd>{" "}
-                to move/lock it, and <kbd className="font-mono px-1 rounded bg-zinc-900 border border-zinc-700 text-sky-300">Ctrl+Shift+N</kbd>{" "}
+                Enable <strong className="text-zinc-100">Auto-start with game</strong> or click{" "}
+                <strong className="text-zinc-100">Start Live OCR</strong>. Press{" "}
+                <kbd className="font-mono px-1 rounded bg-zinc-900 border border-zinc-700 text-sky-300">
+                  {appSettings?.hotkey_toggle_overlay || "Ctrl+Shift+O"}
+                </kbd>{" "}
+                for the overlay,{" "}
+                <kbd className="font-mono px-1 rounded bg-zinc-900 border border-zinc-700 text-sky-300">
+                  {appSettings?.hotkey_toggle_lock || "Ctrl+Shift+L"}
+                </kbd>{" "}
+                to move/lock it, and{" "}
+                <kbd className="font-mono px-1 rounded bg-zinc-900 border border-zinc-700 text-sky-300">
+                  {appSettings?.hotkey_respawn || "Ctrl+Shift+N"}
+                </kbd>{" "}
                 when you respawn.
               </p>
             </div>
@@ -509,11 +604,21 @@ export function CalibratorView(props: { onSaved?: () => void }) {
 
           <button
             type="button"
-            disabled={capturing}
-            onClick={handleCaptureMonitor}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25 disabled:opacity-50"
+            disabled={autoCalibrating || capturing}
+            onClick={handleAutoCalibrate}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-zinc-950 shadow-[0_0_16px_-4px_rgba(16,185,129,0.65)] transition hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
           >
-            <Camera className="h-3.5 w-3.5" />
+            <Wand2 className={`h-3.5 w-3.5 ${autoCalibrating ? "animate-spin" : ""}`} />
+            {autoCalibrating ? "Auto-Calibrating..." : "Auto-Calibrate"}
+          </button>
+
+          <button
+            type="button"
+            disabled={capturing || autoCalibrating}
+            onClick={handleCaptureMonitor}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+          >
+            <Camera className="h-3.5 w-3.5 text-emerald-400" />
             {capturing ? "Capturing..." : "Capture Monitor"}
           </button>
 
@@ -527,7 +632,7 @@ export function CalibratorView(props: { onSaved?: () => void }) {
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 cursor-pointer"
           >
             <ImageUp className="h-3.5 w-3.5 text-zinc-400" />
             Load Screenshot
@@ -535,12 +640,13 @@ export function CalibratorView(props: { onSaved?: () => void }) {
 
           <button
             type="button"
-            disabled={!canAutoFill}
+            disabled={!canAutoFill || autoCalibrating}
             onClick={handleAutoFillWardogsHud}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300 transition hover:bg-amber-500/25 disabled:opacity-40"
+            title="Place 16:9 default boxes without running test shots"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-300 transition hover:bg-amber-500/20 disabled:opacity-40 cursor-pointer"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Auto-Fill WARDOGS 16:9 HUD
+            16:9 Preset
           </button>
         </div>
 
@@ -821,12 +927,12 @@ export function CalibratorView(props: { onSaved?: () => void }) {
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
-                    { id: "windows", label: "Windows" },
                     { id: "scene_text", label: "PP-OCRv4" },
                     { id: "hybrid", label: "Hybrid" },
+                    { id: "windows", label: "Windows" },
                   ] as { id: OcrEngineMode; label: string }[]
                 ).map((opt) => {
-                  const active = (config.ocr_engine ?? "windows") === opt.id;
+                  const active = (config.ocr_engine ?? "scene_text") === opt.id;
                   return (
                     <button
                       key={opt.id}
@@ -847,23 +953,29 @@ export function CalibratorView(props: { onSaved?: () => void }) {
               </div>
 
               {(config.ocr_engine === "scene_text" ||
-                config.ocr_engine === "hybrid") &&
+                config.ocr_engine === "hybrid" ||
+                !config.ocr_engine) &&
                 !sceneOcrStatus?.models_ready && (
                   <button
                     type="button"
-                    disabled={downloadingModels}
+                    disabled={downloadingModels || Boolean(sceneOcrStatus?.downloading)}
                     onClick={handleDownloadSceneModels}
                     className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-400/40 bg-sky-400/15 px-3 py-1.5 text-xs font-semibold text-sky-300 transition hover:bg-sky-400/25 disabled:opacity-50 cursor-pointer"
                   >
-                    <Download className="h-3.5 w-3.5" />
-                    {downloadingModels
-                      ? "Downloading Models..."
+                    <Download
+                      className={`h-3.5 w-3.5 ${
+                        downloadingModels || sceneOcrStatus?.downloading ? "animate-bounce" : ""
+                      }`}
+                    />
+                    {downloadingModels || sceneOcrStatus?.downloading
+                      ? "Downloading PP-OCRv4 Models..."
                       : "Download PP-OCRv4 Models (11.8 MB)"}
                   </button>
                 )}
 
               {(config.ocr_engine === "scene_text" ||
-                config.ocr_engine === "hybrid") &&
+                config.ocr_engine === "hybrid" ||
+                !config.ocr_engine) &&
                 sceneOcrStatus?.models_ready && (
                   <div className="flex items-center gap-1.5 text-[11px] text-emerald-400">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -953,8 +1065,8 @@ export function CalibratorView(props: { onSaved?: () => void }) {
               <button
                 type="button"
                 disabled={saving}
-                onClick={handleSaveCalibration}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                onClick={() => void handleSaveCalibration()}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
               >
                 <Save className="h-3.5 w-3.5" />
                 {saving ? "Saving..." : "Save Calibration"}
@@ -1172,6 +1284,247 @@ export function CalibratorView(props: { onSaved?: () => void }) {
           </div>
         </section>
       </div>
+
+      {/* Auto-Calibration Test Results Review Dialog */}
+      {autoCalResult && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="w-full max-w-3xl rounded-2xl border border-zinc-700/90 bg-zinc-900 shadow-2xl overflow-hidden">
+            {/* Dialog Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-950/80 px-5 py-4">
+              <div>
+                <h2 className="flex items-center gap-2 text-base font-semibold text-zinc-100">
+                  <Wand2 className="h-4 w-4 text-emerald-400" />
+                  Auto-Calibration Test Results
+                </h2>
+                <p className="mt-0.5 text-xs text-zinc-400">
+                  Captured {autoCalResult.image_width}×{autoCalResult.image_height}
+                  {autoCalResult.monitor ? ` (${autoCalResult.monitor.name})` : " (Loaded Image)"} ·
+                  Review the test crops below and save or discard.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded-full border border-sky-400/40 bg-sky-400/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-sky-300">
+                  {autoCalResult.used_engine === "scene_text"
+                    ? "PP-OCRv4 CPU"
+                    : autoCalResult.used_engine === "hybrid"
+                      ? "Hybrid OCR"
+                      : "Windows OCR"}
+                </span>
+                {(autoCalResult.snapped_cash || autoCalResult.snapped_gear) && (
+                  <span className="rounded-full border border-emerald-400/40 bg-emerald-400/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                    Smart-Snapped to HUD
+                  </span>
+                )}
+                {autoCalResult.models_auto_downloaded && (
+                  <span className="rounded-full border border-violet-400/40 bg-violet-400/15 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-violet-300">
+                    PP-OCRv4 Models Downloaded
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* 3 Test Result Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 p-5 max-h-[70vh] overflow-y-auto">
+              {/* Cash HUD Test */}
+              <div className="rounded-xl border border-emerald-500/30 bg-zinc-950/80 p-3.5 space-y-2.5 flex flex-col justify-between">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-emerald-400">
+                      Cash HUD
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                        autoCalResult.cash_test.parsed_cash !== null
+                          ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/35"
+                          : "bg-amber-500/15 text-amber-300 border border-amber-500/35"
+                      }`}
+                    >
+                      {autoCalResult.cash_test.parsed_cash !== null ? "LOCKED" : "NOT SEEN"}
+                    </span>
+                  </div>
+
+                  {autoCalResult.cash_test.preview_png_base64 && (
+                    <div className="flex h-20 items-center justify-center rounded-lg border border-zinc-800 bg-black p-1.5">
+                      <img
+                        src={`data:image/png;base64,${autoCalResult.cash_test.preview_png_base64}`}
+                        alt="Cash HUD crop"
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                  )}
+
+                  <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 px-2.5 py-2">
+                    <div className="text-[10px] uppercase text-zinc-500">Parsed Bankroll</div>
+                    <div
+                      className={`font-mono text-base font-bold tabular-nums ${
+                        autoCalResult.cash_test.parsed_cash !== null
+                          ? "text-emerald-400"
+                          : "text-amber-400"
+                      }`}
+                    >
+                      {autoCalResult.cash_test.parsed_cash !== null
+                        ? formatCash(autoCalResult.cash_test.parsed_cash)
+                        : "No $ detected"}
+                    </div>
+                  </div>
+                </div>
+                <div className="font-mono text-[10px] text-zinc-500 truncate">
+                  Raw: {autoCalResult.cash_test.raw_text.trim() || "(empty)"}
+                </div>
+              </div>
+
+              {/* Balance Change Feed Test */}
+              <div className="rounded-xl border border-rose-500/30 bg-zinc-950/80 p-3.5 space-y-2.5 flex flex-col justify-between">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-rose-400">
+                      Balance Feed
+                    </span>
+                    <span className="rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold bg-zinc-800 text-zinc-300 border border-zinc-700">
+                      {autoCalResult.feed_test.feed_entries.length > 0
+                        ? `${autoCalResult.feed_test.feed_entries.length} ENTRY`
+                        : "READY"}
+                    </span>
+                  </div>
+
+                  {autoCalResult.feed_test.preview_png_base64 && (
+                    <div className="flex h-20 items-center justify-center rounded-lg border border-zinc-800 bg-black p-1.5">
+                      <img
+                        src={`data:image/png;base64,${autoCalResult.feed_test.preview_png_base64}`}
+                        alt="Cash Feed crop"
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                  )}
+
+                  <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 px-2.5 py-2 min-h-[54px]">
+                    <div className="text-[10px] uppercase text-zinc-500">Detected Popups</div>
+                    {autoCalResult.feed_test.feed_entries.length > 0 ? (
+                      <div className="mt-0.5 space-y-0.5">
+                        {autoCalResult.feed_test.feed_entries.slice(0, 2).map((e, i) => (
+                          <div
+                            key={`${e.raw_line}-${i}`}
+                            className="flex items-center justify-between gap-1 text-[11px]"
+                          >
+                            <span className="truncate text-zinc-200">{e.label}</span>
+                            <span
+                              className={`font-mono font-bold ${
+                                e.delta >= 0 ? "text-emerald-400" : "text-rose-400"
+                              }`}
+                            >
+                              {formatCash(e.delta, true)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-zinc-400 mt-0.5">
+                        No popup active right now (normal when idle)
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="font-mono text-[10px] text-zinc-500 truncate">
+                  Raw: {autoCalResult.feed_test.raw_text.trim() || "(empty)"}
+                </div>
+              </div>
+
+              {/* Weapon / Vehicle HUD Test */}
+              <div className="rounded-xl border border-amber-500/30 bg-zinc-950/80 p-3.5 space-y-2.5 flex flex-col justify-between">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-400">
+                      Weapon / Vehicle
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                        autoCalResult.gear_test.detected_gear
+                          ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/35"
+                          : "bg-zinc-800 text-zinc-300 border border-zinc-700"
+                      }`}
+                    >
+                      {autoCalResult.gear_test.detected_gear ? "LOCKED" : "READY"}
+                    </span>
+                  </div>
+
+                  {autoCalResult.gear_test.preview_png_base64 && (
+                    <div className="flex h-20 items-center justify-center rounded-lg border border-zinc-800 bg-black p-1.5">
+                      <img
+                        src={`data:image/png;base64,${autoCalResult.gear_test.preview_png_base64}`}
+                        alt="Gear HUD crop"
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    </div>
+                  )}
+
+                  <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 px-2.5 py-2 min-h-[54px]">
+                    <div className="text-[10px] uppercase text-zinc-500">Detected Gear</div>
+                    {autoCalResult.gear_test.detected_gear ? (
+                      <div className="mt-1 flex items-center gap-2">
+                        <ItemIcon
+                          size="xs"
+                          itemId={autoCalResult.gear_test.detected_gear.item_id}
+                          name={autoCalResult.gear_test.detected_gear.name}
+                          category={
+                            autoCalResult.gear_test.detected_gear.mode === "in_vehicle"
+                              ? "vehicle"
+                              : (autoCalResult.gear_test.detected_gear.category ?? "weapon")
+                          }
+                        />
+                        <span className="truncate font-mono text-xs font-bold text-zinc-100">
+                          {autoCalResult.gear_test.detected_gear.name}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-zinc-400 mt-0.5">
+                        No weapon/vehicle HUD visible
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="font-mono text-[10px] text-zinc-500 truncate">
+                  Raw: {autoCalResult.gear_test.raw_text.trim() || "(empty)"}
+                </div>
+              </div>
+            </div>
+
+            {/* Dialog Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 bg-zinc-950/80 px-5 py-3.5">
+              <button
+                type="button"
+                onClick={handleDiscardAutoCalibrate}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+                Discard
+              </button>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    prevBeforeAutoCalRef.current = null;
+                    setAutoCalResult(null);
+                    setStatusMessage("Boxes placed on canvas — drag to fine-tune, then click Save Calibration.");
+                  }}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 cursor-pointer"
+                >
+                  Adjust Manually
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveCalibration()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-zinc-950 shadow-[0_0_16px_-4px_rgba(16,185,129,0.65)] transition hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {saving ? "Saving..." : "Save Calibration"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

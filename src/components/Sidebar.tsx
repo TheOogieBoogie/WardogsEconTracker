@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { api } from "../lib/tauri";
 import type {
+  AppSettings,
   CatalogStatus,
   LiveStateSnapshot,
   SteamPlayersSnapshot,
@@ -32,6 +33,7 @@ interface SidebarProps {
   activeTab: AppTab;
   onSelectTab: (tab: AppTab) => void;
   liveState: LiveStateSnapshot | null;
+  appSettings?: AppSettings | null;
   catalogStatus: CatalogStatus | null;
   onToggleOverlay: () => void;
   onToggleOverlayLock: () => void;
@@ -47,21 +49,24 @@ const NAV_ITEMS: { id: AppTab; label: string; icon: typeof Activity }[] = [
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
-const HOTKEYS: { keys: string; label: string }[] = [
-  { keys: "Ctrl+Shift+O", label: "Overlay" },
-  { keys: "Ctrl+Shift+L", label: "Lock" },
-  { keys: "Ctrl+Shift+N", label: "Respawned" },
-];
-
 export function Sidebar({
   activeTab,
   onSelectTab,
   liveState,
+  appSettings,
   catalogStatus,
   onToggleOverlay,
   onToggleOverlayLock,
   availableUpdateVersion,
 }: SidebarProps) {
+  const hotkeyOverlay = appSettings?.hotkey_toggle_overlay || "Ctrl+Shift+O";
+  const hotkeyLock = appSettings?.hotkey_toggle_lock || "Ctrl+Shift+L";
+  const hotkeyRespawn = appSettings?.hotkey_respawn || "Ctrl+Shift+N";
+  const hotkeys = [
+    { keys: hotkeyOverlay, label: "Overlay" },
+    { keys: hotkeyLock, label: "Lock" },
+    { keys: hotkeyRespawn, label: "Respawned" },
+  ];
   const wardogsDetected = liveState?.wardogs_detected ?? false;
   const captureRunning = liveState?.capture_running ?? false;
   const overlayVisible = liveState?.overlay_visible ?? false;
@@ -238,7 +243,7 @@ export function Sidebar({
                 ? "bg-sky-400/15 text-sky-300 border-sky-400/40 hover:bg-sky-400/20"
                 : "bg-zinc-900/80 text-zinc-300 border-zinc-800 hover:bg-zinc-800"
             }`}
-            title="Toggle HUD Overlay (Ctrl+Shift+O)"
+            title={`Toggle HUD Overlay (${hotkeyOverlay})`}
           >
             {overlayVisible ? (
               <Eye className="h-3.5 w-3.5" />
@@ -256,7 +261,7 @@ export function Sidebar({
                 ? "bg-amber-500/15 text-amber-300 border-amber-500/40 hover:bg-amber-500/20"
                 : "bg-zinc-900/80 text-zinc-300 border-zinc-800 hover:bg-zinc-800"
             }`}
-            title="Lock/Unlock Overlay Dragging (Ctrl+Shift+L)"
+            title={`Lock/Unlock Overlay Dragging (${hotkeyLock})`}
           >
             {overlayLocked ? (
               <Lock className="h-3.5 w-3.5" />
@@ -273,9 +278,9 @@ export function Sidebar({
             Global Hotkeys
           </div>
           <div className="space-y-1">
-            {HOTKEYS.map((hk) => (
+            {hotkeys.map((hk) => (
               <div
-                key={hk.keys}
+                key={hk.label}
                 className="flex items-center justify-between text-[11px]"
               >
                 <span className="text-zinc-400">{hk.label}</span>

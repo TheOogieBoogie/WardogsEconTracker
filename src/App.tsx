@@ -9,6 +9,7 @@ import { WikiView } from "./components/WikiView";
 import { api } from "./lib/tauri";
 import { checkForAppUpdate, type UpdateCheckResult } from "./lib/updater";
 import type {
+  AppSettings,
   CatalogStatus,
   LiveStateSnapshot,
 } from "./types/economy";
@@ -16,6 +17,7 @@ import type {
 export function App() {
   const [activeTab, setActiveTab] = useState<AppTab>("live");
   const [liveState, setLiveState] = useState<LiveStateSnapshot | null>(null);
+  const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
   const [includeDemo, setIncludeDemo] = useState(false);
   const [hasDemo, setHasDemo] = useState(false);
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
@@ -45,14 +47,17 @@ export function App() {
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | null = null;
+    let unlistenSettings: (() => void) | null = null;
 
     Promise.all([
       api.getLiveState().catch(() => null),
       api.getCatalogStatus().catch(() => null),
       api.hasDemoData().catch(() => false),
-    ]).then(([snap, catStatus, demoExists]) => {
+      api.getAppSettings().catch(() => null),
+    ]).then(([snap, catStatus, demoExists, settings]) => {
       if (!active) return;
       if (snap) setLiveState(snap);
+      if (settings) setAppSettings(settings);
       if (catStatus) {
         setCatalogStatus(catStatus);
         if (catStatus.item_count === 0) {
@@ -83,9 +88,23 @@ export function App() {
       })
       .catch(() => {});
 
+    api
+      .onSettingsUpdated((s) => {
+        if (active) setAppSettings(s);
+      })
+      .then((fn) => {
+        if (active) {
+          unlistenSettings = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
       if (unlisten) unlisten();
+      if (unlistenSettings) unlistenSettings();
     };
   }, []);
 
@@ -184,6 +203,7 @@ export function App() {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         liveState={liveState}
+        appSettings={appSettings}
         catalogStatus={catalogStatus}
         onToggleOverlay={handleToggleOverlay}
         onToggleOverlayLock={handleToggleOverlayLock}
@@ -225,7 +245,7 @@ export function App() {
         )}
 
         {activeTab === "calibrate" && (
-          <CalibratorView onSaved={refreshLiveState} />
+          <CalibratorView onSaved={refreshLiveState} appSettings={appSettings} />
         )}
 
         {activeTab === "settings" && (

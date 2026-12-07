@@ -46,6 +46,7 @@ pub struct AppState {
     pub db: Mutex<Database>,
     pub tracker: Mutex<TrackerEngine>,
     pub capture_stop: Mutex<Option<Arc<AtomicBool>>>,
+    pub watcher_stop: Arc<AtomicBool>,
     pub steam_players_cache: Mutex<Option<(std::time::Instant, catalog::metaforge::SteamPlayersSnapshot)>>,
     pub discord_rpc: discord_rpc::DiscordRpcManager,
 }
@@ -361,8 +362,93 @@ fn get_scene_ocr_status() -> capture::SceneOcrStatus {
 }
 
 #[tauri::command]
-async fn download_scene_ocr_models() -> Result<capture::SceneOcrStatus, String> {
-    capture::scene_ocr::download_models().await
+async fn download_scene_ocr_models(app: AppHandle) -> Result<capture::SceneOcrStatus, String> {
+    let mut pending = capture::scene_ocr::get_status();
+    if !pending.models_ready {
+        pending.downloading = true;
+        let _ = app.emit("scene-ocr:status", &pending);
+    }
+    let res = capture::scene_ocr::download_models().await;
+    let latest = capture::scene_ocr::get_status();
+    let _ = app.emit("scene-ocr:status", &latest);
+    res
+}
+
+fn spawn_scene_ocr_auto_download(app: AppHandle) {
+    if capture::scene_ocr::get_status().models_ready {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let mut pending = capture::scene_ocr::get_status();
+        if !pending.models_ready {
+            pending.downloading = true;
+            let _ = app.emit("scene-ocr:status", &pending);
+        }
+        let _ = capture::scene_ocr::download_models().await;
+        let latest = capture::scene_ocr::get_status();
+        let _ = app.emit("scene-ocr:status", &latest);
+    });
+}
+
+#[tauri::command]
+async fn auto_calibrate_hud(
+    monitor_index: Option<usize>,
+    png_base64: Option<String>,
+    invert_for_light_text: bool,
+    ocr_engine: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<capture::AutoCalibrateResult, String> {
+    let (catalog, saved_engine, saved_monitor_index) = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        let cfg = db.get_ocr_config();
+        (
+            db.list_all_catalog_items().unwrap_or_default(),
+            cfg.ocr_engine,
+            cfg.monitor_index,
+        )
+    };
+
+    let mode = capture::OcrEngineMode::from_str(
+        ocr_engine.as_deref().unwrap_or(&saved_engine),
+    );
+    let mut models_auto_downloaded = false;
+    if matches!(mode, capture::OcrEngineMode::SceneText | capture::OcrEngineMode::Hybrid)
+        && !capture::scene_ocr::get_status().models_ready
+    {
+        let mut pending = capture::scene_ocr::get_status();
+        pending.downloading = true;
+        let _ = app.emit("scene-ocr:status", &pending);
+        if capture::scene_ocr::download_models().await.is_ok() {
+            models_auto_downloaded = true;
+        }
+        let latest = capture::scene_ocr::get_status();
+        let _ = app.emit("scene-ocr:status", &latest);
+    }
+
+    let req_mon = monitor_index.unwrap_or(saved_monitor_index);
+    tokio::task::spawn_blocking(move || {
+        if let Some(b64) = png_base64.filter(|s| !s.trim().is_empty()) {
+            capture::auto_calibrate_png_base64(
+                &b64,
+                req_mon,
+                invert_for_light_text,
+                &catalog,
+                mode,
+                models_auto_downloaded,
+            )
+        } else {
+            capture::auto_calibrate_monitor(
+                monitor_index.or(Some(saved_monitor_index)),
+                invert_for_light_text,
+                &catalog,
+                mode,
+                models_auto_downloaded,
+            )
+        }
+    })
+    .await
+    .map_err(|e| format!("Auto-calibration task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -445,9 +531,39 @@ fn scan_loadout_image(
 }
 
 #[tauri::command]
-fn save_ocr_config(config: OcrConfig, state: State<'_, AppState>) -> Result<(), String> {
-    let db = state.db.lock().map_err(|e| e.to_string())?;
-    db.save_ocr_config(&config)
+fn save_ocr_config(
+    config: OcrConfig,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let has_any_roi = config.cash_roi.is_some()
+        || config.cash_feed_roi.is_some()
+        || config.gear_hud_roi.is_some();
+    let mode = capture::OcrEngineMode::from_str(&config.ocr_engine);
+    {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        db.save_ocr_config(&config)?;
+    }
+
+    if matches!(mode, capture::OcrEngineMode::SceneText | capture::OcrEngineMode::Hybrid)
+        && !capture::scene_ocr::get_status().models_ready
+    {
+        spawn_scene_ocr_auto_download(app.clone());
+    }
+
+    let was_running = state
+        .tracker
+        .lock()
+        .map(|t| t.capture_running)
+        .unwrap_or(false);
+    if was_running {
+        if has_any_roi {
+            let _ = start_live_capture_inner(&app);
+        } else {
+            let _ = stop_live_capture_inner(&app);
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -456,8 +572,8 @@ fn get_ocr_config(state: State<'_, AppState>) -> Result<OcrConfig, String> {
     Ok(db.get_ocr_config())
 }
 
-#[tauri::command]
-fn start_live_capture(app: AppHandle, state: State<'_, AppState>) -> Result<LiveStateSnapshot, String> {
+fn start_live_capture_inner(app: &AppHandle) -> Result<LiveStateSnapshot, String> {
+    let state = app.state::<AppState>();
     let (cfg, catalog_items, initial_pause_when_unfocused) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         (
@@ -617,12 +733,12 @@ fn start_live_capture(app: AppHandle, state: State<'_, AppState>) -> Result<Live
         tracker.capture_running = true;
         tracker.snapshot(&db)
     };
-    emit_live_state(&app, &snap);
+    emit_live_state(app, &snap);
     Ok(snap)
 }
 
-#[tauri::command]
-fn stop_live_capture(app: AppHandle, state: State<'_, AppState>) -> Result<LiveStateSnapshot, String> {
+fn stop_live_capture_inner(app: &AppHandle) -> Result<LiveStateSnapshot, String> {
+    let state = app.state::<AppState>();
     if let Ok(mut guard) = state.capture_stop.lock() {
         if let Some(flag) = guard.take() {
             flag.store(true, Ordering::SeqCst);
@@ -634,8 +750,18 @@ fn stop_live_capture(app: AppHandle, state: State<'_, AppState>) -> Result<LiveS
         tracker.capture_running = false;
         tracker.snapshot(&db)
     };
-    emit_live_state(&app, &snap);
+    emit_live_state(app, &snap);
     Ok(snap)
+}
+
+#[tauri::command]
+fn start_live_capture(app: AppHandle) -> Result<LiveStateSnapshot, String> {
+    start_live_capture_inner(&app)
+}
+
+#[tauri::command]
+fn stop_live_capture(app: AppHandle) -> Result<LiveStateSnapshot, String> {
+    stop_live_capture_inner(&app)
 }
 
 // ── Overlay Window Commands ──────────────────────────────────────────────────
@@ -875,10 +1001,31 @@ fn save_app_settings(
     state: State<'_, AppState>,
 ) -> Result<AppSettings, String> {
     settings.overlay_opacity = settings.overlay_opacity.clamp(0.5, 1.0);
+    if settings.hotkey_toggle_overlay.trim().is_empty() {
+        settings.hotkey_toggle_overlay = AppSettings::default().hotkey_toggle_overlay;
+    }
+    if settings.hotkey_toggle_lock.trim().is_empty() {
+        settings.hotkey_toggle_lock = AppSettings::default().hotkey_toggle_lock;
+    }
+    if settings.hotkey_respawn.trim().is_empty() {
+        settings.hotkey_respawn = AppSettings::default().hotkey_respawn;
+    }
+
+    let (sc_ov, norm_ov) = parse_shortcut_str(&settings.hotkey_toggle_overlay)?;
+    let (sc_lk, norm_lk) = parse_shortcut_str(&settings.hotkey_toggle_lock)?;
+    let (sc_rs, norm_rs) = parse_shortcut_str(&settings.hotkey_respawn)?;
+    if sc_ov == sc_lk || sc_ov == sc_rs || sc_lk == sc_rs {
+        return Err("Global hotkeys must be unique — two actions cannot share the same shortcut.".to_string());
+    }
+    settings.hotkey_toggle_overlay = norm_ov;
+    settings.hotkey_toggle_lock = norm_lk;
+    settings.hotkey_respawn = norm_rs;
+
     {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         db.save_app_settings(&settings)?;
     }
+    register_global_hotkeys_from_settings(&app, &settings)?;
     state.discord_rpc.set_enabled(settings.discord_rpc_enabled);
     let _ = app.emit("settings:updated", &settings);
     Ok(settings)
@@ -1000,46 +1147,202 @@ fn export_lives_csv(include_demo: bool, state: State<'_, AppState>) -> Result<St
 
 // ── Global Hotkeys Setup ─────────────────────────────────────────────────────
 
-fn register_global_hotkeys(app: &AppHandle) {
-    let mods = Modifiers::CONTROL | Modifiers::SHIFT;
+pub fn parse_shortcut_str(raw: &str) -> Result<(Shortcut, String), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Hotkey cannot be empty.".to_string());
+    }
+
+    let mut mods = Modifiers::empty();
+    let mut key_token: Option<&str> = None;
+
+    for part in trimmed.split('+') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        match p.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" | "cmdorctrl" | "commandorcontrol" => mods |= Modifiers::CONTROL,
+            "shift" => mods |= Modifiers::SHIFT,
+            "alt" | "option" => mods |= Modifiers::ALT,
+            "super" | "win" | "meta" | "cmd" | "command" => mods |= Modifiers::SUPER,
+            _ => {
+                if key_token.is_some() {
+                    return Err(format!("Multiple keys in shortcut '{raw}'"));
+                }
+                key_token = Some(p);
+            }
+        }
+    }
+
+    let raw_key = key_token.ok_or_else(|| format!("Shortcut '{raw}' is missing a main key."))?;
+    let upper = raw_key.to_ascii_uppercase();
+    let (code, canonical_key, allow_bare): (Code, String, bool) = match upper.as_str() {
+        "A" | "KEYA" => (Code::KeyA, "A".into(), false),
+        "B" | "KEYB" => (Code::KeyB, "B".into(), false),
+        "C" | "KEYC" => (Code::KeyC, "C".into(), false),
+        "D" | "KEYD" => (Code::KeyD, "D".into(), false),
+        "E" | "KEYE" => (Code::KeyE, "E".into(), false),
+        "F" | "KEYF" => (Code::KeyF, "F".into(), false),
+        "G" | "KEYG" => (Code::KeyG, "G".into(), false),
+        "H" | "KEYH" => (Code::KeyH, "H".into(), false),
+        "I" | "KEYI" => (Code::KeyI, "I".into(), false),
+        "J" | "KEYJ" => (Code::KeyJ, "J".into(), false),
+        "K" | "KEYK" => (Code::KeyK, "K".into(), false),
+        "L" | "KEYL" => (Code::KeyL, "L".into(), false),
+        "M" | "KEYM" => (Code::KeyM, "M".into(), false),
+        "N" | "KEYN" => (Code::KeyN, "N".into(), false),
+        "O" | "KEYO" => (Code::KeyO, "O".into(), false),
+        "P" | "KEYP" => (Code::KeyP, "P".into(), false),
+        "Q" | "KEYQ" => (Code::KeyQ, "Q".into(), false),
+        "R" | "KEYR" => (Code::KeyR, "R".into(), false),
+        "S" | "KEYS" => (Code::KeyS, "S".into(), false),
+        "T" | "KEYT" => (Code::KeyT, "T".into(), false),
+        "U" | "KEYU" => (Code::KeyU, "U".into(), false),
+        "V" | "KEYV" => (Code::KeyV, "V".into(), false),
+        "W" | "KEYW" => (Code::KeyW, "W".into(), false),
+        "X" | "KEYX" => (Code::KeyX, "X".into(), false),
+        "Y" | "KEYY" => (Code::KeyY, "Y".into(), false),
+        "Z" | "KEYZ" => (Code::KeyZ, "Z".into(), false),
+        "0" | "DIGIT0" => (Code::Digit0, "0".into(), false),
+        "1" | "DIGIT1" => (Code::Digit1, "1".into(), false),
+        "2" | "DIGIT2" => (Code::Digit2, "2".into(), false),
+        "3" | "DIGIT3" => (Code::Digit3, "3".into(), false),
+        "4" | "DIGIT4" => (Code::Digit4, "4".into(), false),
+        "5" | "DIGIT5" => (Code::Digit5, "5".into(), false),
+        "6" | "DIGIT6" => (Code::Digit6, "6".into(), false),
+        "7" | "DIGIT7" => (Code::Digit7, "7".into(), false),
+        "8" | "DIGIT8" => (Code::Digit8, "8".into(), false),
+        "9" | "DIGIT9" => (Code::Digit9, "9".into(), false),
+        "F1" => (Code::F1, "F1".into(), true),
+        "F2" => (Code::F2, "F2".into(), true),
+        "F3" => (Code::F3, "F3".into(), true),
+        "F4" => (Code::F4, "F4".into(), true),
+        "F5" => (Code::F5, "F5".into(), true),
+        "F6" => (Code::F6, "F6".into(), true),
+        "F7" => (Code::F7, "F7".into(), true),
+        "F8" => (Code::F8, "F8".into(), true),
+        "F9" => (Code::F9, "F9".into(), true),
+        "F10" => (Code::F10, "F10".into(), true),
+        "F11" => (Code::F11, "F11".into(), true),
+        "F12" => (Code::F12, "F12".into(), true),
+        "NUMPAD0" => (Code::Numpad0, "Numpad0".into(), true),
+        "NUMPAD1" => (Code::Numpad1, "Numpad1".into(), true),
+        "NUMPAD2" => (Code::Numpad2, "Numpad2".into(), true),
+        "NUMPAD3" => (Code::Numpad3, "Numpad3".into(), true),
+        "NUMPAD4" => (Code::Numpad4, "Numpad4".into(), true),
+        "NUMPAD5" => (Code::Numpad5, "Numpad5".into(), true),
+        "NUMPAD6" => (Code::Numpad6, "Numpad6".into(), true),
+        "NUMPAD7" => (Code::Numpad7, "Numpad7".into(), true),
+        "NUMPAD8" => (Code::Numpad8, "Numpad8".into(), true),
+        "NUMPAD9" => (Code::Numpad9, "Numpad9".into(), true),
+        "INSERT" | "INS" => (Code::Insert, "Insert".into(), true),
+        "DELETE" | "DEL" => (Code::Delete, "Delete".into(), true),
+        "HOME" => (Code::Home, "Home".into(), true),
+        "END" => (Code::End, "End".into(), true),
+        "PAGEUP" | "PGUP" => (Code::PageUp, "PageUp".into(), true),
+        "PAGEDOWN" | "PGDN" => (Code::PageDown, "PageDown".into(), true),
+        "PAUSE" => (Code::Pause, "Pause".into(), true),
+        "BACKQUOTE" | "`" => (Code::Backquote, "Backquote".into(), false),
+        "MINUS" | "-" => (Code::Minus, "Minus".into(), false),
+        "EQUAL" | "=" => (Code::Equal, "Equal".into(), false),
+        "BRACKETLEFT" | "[" => (Code::BracketLeft, "BracketLeft".into(), false),
+        "BRACKETRIGHT" | "]" => (Code::BracketRight, "BracketRight".into(), false),
+        "BACKSLASH" | "\\" => (Code::Backslash, "Backslash".into(), false),
+        "SEMICOLON" | ";" => (Code::Semicolon, "Semicolon".into(), false),
+        "QUOTE" | "'" => (Code::Quote, "Quote".into(), false),
+        "COMMA" | "," => (Code::Comma, "Comma".into(), false),
+        "PERIOD" | "." => (Code::Period, "Period".into(), false),
+        "SLASH" | "/" => (Code::Slash, "Slash".into(), false),
+        "SPACE" => (Code::Space, "Space".into(), false),
+        "TAB" => (Code::Tab, "Tab".into(), false),
+        _ => return Err(format!("Unsupported hotkey '{raw_key}'.")),
+    };
+
+    if mods.is_empty() && !allow_bare {
+        return Err(format!(
+            "Add a modifier (Ctrl, Alt, or Shift) with '{canonical_key}', or use an F1–F12 / Numpad / Navigation key."
+        ));
+    }
+
+    let mut parts: Vec<&str> = Vec::new();
+    if mods.contains(Modifiers::CONTROL) {
+        parts.push("Ctrl");
+    }
+    if mods.contains(Modifiers::ALT) {
+        parts.push("Alt");
+    }
+    if mods.contains(Modifiers::SHIFT) {
+        parts.push("Shift");
+    }
+    if mods.contains(Modifiers::SUPER) {
+        parts.push("Super");
+    }
+    parts.push(&canonical_key);
+    let canonical = parts.join("+");
+
+    let opt_mods = if mods.is_empty() { None } else { Some(mods) };
+    Ok((Shortcut::new(opt_mods, code), canonical))
+}
+
+fn register_global_hotkeys_from_settings(
+    app: &AppHandle,
+    settings: &AppSettings,
+) -> Result<(), String> {
+    let defaults = AppSettings::default();
+    let (sc_ov, _) = parse_shortcut_str(&settings.hotkey_toggle_overlay)
+        .or_else(|_| parse_shortcut_str(&defaults.hotkey_toggle_overlay))?;
+    let (sc_lk, _) = parse_shortcut_str(&settings.hotkey_toggle_lock)
+        .or_else(|_| parse_shortcut_str(&defaults.hotkey_toggle_lock))?;
+    let (sc_rs, _) = parse_shortcut_str(&settings.hotkey_respawn)
+        .or_else(|_| parse_shortcut_str(&defaults.hotkey_respawn))?;
+
+    if sc_ov == sc_lk || sc_ov == sc_rs || sc_lk == sc_rs {
+        return Err("Duplicate global hotkeys are not allowed.".to_string());
+    }
+
+    let _ = app.global_shortcut().unregister_all();
 
     let shortcuts: Vec<(Shortcut, &'static str)> = vec![
-        (Shortcut::new(Some(mods), Code::KeyO), "toggle_overlay"),
-        (Shortcut::new(Some(mods), Code::KeyL), "toggle_lock"),
-        (Shortcut::new(Some(mods), Code::KeyN), "respawn"),
+        (sc_ov, "toggle_overlay"),
+        (sc_lk, "toggle_lock"),
+        (sc_rs, "respawn"),
     ];
 
     for (sc, action) in shortcuts {
         let action_name = action;
-        let _ = app.global_shortcut().on_shortcut(sc, move |app_handle, _shortcut, event| {
-            if event.state != ShortcutState::Pressed {
-                return;
-            }
-            match action_name {
-                "toggle_overlay" => {
-                    let _ = do_toggle_overlay(app_handle);
+        app.global_shortcut()
+            .on_shortcut(sc, move |app_handle, _shortcut, event| {
+                if event.state != ShortcutState::Pressed {
+                    return;
                 }
-                "toggle_lock" => {
-                    let st = app_handle.state::<AppState>();
-                    let next_locked = st
-                        .tracker
-                        .lock()
-                        .map(|t| !t.overlay_locked)
-                        .unwrap_or(true);
-                    let _ = do_set_overlay_locked(app_handle, next_locked);
+                match action_name {
+                    "toggle_overlay" => {
+                        let _ = do_toggle_overlay(app_handle);
+                    }
+                    "toggle_lock" => {
+                        let st = app_handle.state::<AppState>();
+                        let next_locked = st
+                            .tracker
+                            .lock()
+                            .map(|t| !t.overlay_locked)
+                            .unwrap_or(true);
+                        let _ = do_set_overlay_locked(app_handle, next_locked);
+                    }
+                    "respawn" => {
+                        let st = app_handle.state::<AppState>();
+                        if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
+                            if let Ok(snap) = tr.respawn(&db) {
+                                emit_live_state(app_handle, &snap);
+                            }
+                        };
+                    }
+                    _ => {}
                 }
-                "respawn" => {
-                    let st = app_handle.state::<AppState>();
-                    if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
-                        if let Ok(snap) = tr.respawn(&db) {
-                            emit_live_state(app_handle, &snap);
-                        }
-                    };
-                }
-                _ => {}
-            }
-        });
+            })
+            .map_err(|e| format!("Failed registering global hotkey for {action}: {e}"))?;
     }
+    Ok(())
 }
 
 // ── Entrypoint ───────────────────────────────────────────────────────────────
@@ -1048,10 +1351,12 @@ fn register_global_hotkeys(app: &AppHandle) {
 pub fn run() {
     let database = Database::open_default().expect("Failed to initialize SQLite database");
     let initial_discord_rpc = database.get_app_settings().discord_rpc_enabled;
+    let watcher_stop = Arc::new(AtomicBool::new(false));
     let app_state = AppState {
         db: Mutex::new(database),
         tracker: Mutex::new(TrackerEngine::new()),
         capture_stop: Mutex::new(None),
+        watcher_stop: watcher_stop.clone(),
         steam_players_cache: Mutex::new(None),
         discord_rpc: discord_rpc::DiscordRpcManager::start(initial_discord_rpc),
     };
@@ -1062,11 +1367,11 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(app_state)
         .setup(|app| {
-            let settings = app
+            let (settings, ocr_cfg) = app
                 .state::<AppState>()
                 .db
                 .lock()
-                .map(|db| db.get_app_settings())
+                .map(|db| (db.get_app_settings(), db.get_ocr_config()))
                 .unwrap_or_default();
 
             // Ensure overlay starts click-through and restores saved position
@@ -1115,6 +1420,7 @@ pub fn run() {
                         WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
                     ) {
                         let st = app_handle.state::<AppState>();
+                        st.watcher_stop.store(true, Ordering::SeqCst);
                         st.discord_rpc.shutdown();
                         if let Ok(mut stop_guard) = st.capture_stop.lock() {
                             if let Some(flag) = stop_guard.take() {
@@ -1131,7 +1437,82 @@ pub fn run() {
                 });
             }
 
-            register_global_hotkeys(app.handle());
+            let _ = register_global_hotkeys_from_settings(app.handle(), &settings);
+
+            // Auto-download PP-OCRv4 models in background on first launch when selected
+            let initial_engine = capture::OcrEngineMode::from_str(&ocr_cfg.ocr_engine);
+            if matches!(
+                initial_engine,
+                capture::OcrEngineMode::SceneText | capture::OcrEngineMode::Hybrid
+            ) && !capture::scene_ocr::get_status().models_ready
+            {
+                spawn_scene_ocr_auto_download(app.handle().clone());
+            }
+
+            // Background WARDOGS process watcher: keeps sidebar LIVE badge accurate
+            // and honors `auto_start_with_game` when WARDOGS launches/exits.
+            let watcher_handle = app.handle().clone();
+            let watcher_stop_flag = app.state::<AppState>().watcher_stop.clone();
+            std::thread::spawn(move || {
+                let mut was_running = false;
+                let mut first_tick = true;
+                let mut auto_started_by_watcher = false;
+
+                while !watcher_stop_flag.load(Ordering::SeqCst) {
+                    let gw = capture::detect_wardogs_window();
+                    let running_now = gw.running;
+
+                    let mut should_auto_start = false;
+                    let mut should_auto_stop = false;
+
+                    if let Some(st) = watcher_handle.try_state::<AppState>() {
+                        if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
+                            if tr.wardogs_detected != running_now {
+                                tr.wardogs_detected = running_now;
+                                let snap = tr.snapshot(&db);
+                                drop(tr);
+                                drop(db);
+                                emit_live_state(&watcher_handle, &snap);
+                            }
+                        }
+                        if let (Ok(db), Ok(tr)) = (st.db.lock(), st.tracker.lock()) {
+                            let cfg = db.get_ocr_config();
+                            let has_roi = cfg.cash_roi.is_some()
+                                || cfg.cash_feed_roi.is_some()
+                                || cfg.gear_hud_roi.is_some();
+                            if running_now && (!was_running || first_tick) {
+                                if cfg.auto_start_with_game && !tr.capture_running && has_roi {
+                                    should_auto_start = true;
+                                }
+                            } else if !running_now && was_running {
+                                if auto_started_by_watcher && tr.capture_running {
+                                    should_auto_stop = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if should_auto_start {
+                        if start_live_capture_inner(&watcher_handle).is_ok() {
+                            auto_started_by_watcher = true;
+                        }
+                    } else if should_auto_stop {
+                        let _ = stop_live_capture_inner(&watcher_handle);
+                        auto_started_by_watcher = false;
+                    }
+
+                    was_running = running_now;
+                    first_tick = false;
+
+                    for _ in 0..30 {
+                        if watcher_stop_flag.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1165,6 +1546,7 @@ pub fn run() {
             test_ocr_image_roi,
             get_scene_ocr_status,
             download_scene_ocr_models,
+            auto_calibrate_hud,
             scan_loadout_screen,
             scan_loadout_image,
             save_ocr_config,
@@ -1194,4 +1576,29 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running WARDOGS Economy Tracker");
+}
+
+#[cfg(test)]
+mod hotkey_tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_shortcut_str_valid_and_invalid() {
+        let (sc1, norm1) = parse_shortcut_str("ctrl+shift+o").unwrap();
+        assert_eq!(norm1, "Ctrl+Shift+O");
+        let (sc2, norm2) = parse_shortcut_str("Shift+Control+KeyO").unwrap();
+        assert_eq!(norm2, "Ctrl+Shift+O");
+        assert_eq!(sc1, sc2);
+
+        let (_sc3, norm3) = parse_shortcut_str("f9").unwrap();
+        assert_eq!(norm3, "F9");
+
+        let (_sc4, norm4) = parse_shortcut_str("Alt+F8").unwrap();
+        assert_eq!(norm4, "Alt+F8");
+
+        // Bare letter without modifier must be rejected so typing in-game isn't hijacked
+        assert!(parse_shortcut_str("W").is_err());
+        assert!(parse_shortcut_str("1").is_err());
+        assert!(parse_shortcut_str("").is_err());
+    }
 }

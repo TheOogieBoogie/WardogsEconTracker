@@ -38,6 +38,14 @@ import type {
   SceneOcrStatus,
 } from "../types/economy";
 
+const DEFAULT_HOTKEYS = {
+  hotkey_toggle_overlay: "Ctrl+Shift+O",
+  hotkey_toggle_lock: "Ctrl+Shift+L",
+  hotkey_respawn: "Ctrl+Shift+N",
+} as const;
+
+type HotkeyField = keyof typeof DEFAULT_HOTKEYS;
+
 const DEFAULT_APP_SETTINGS: AppSettings = {
   overlay_opacity: 0.9,
   overlay_compact: false,
@@ -50,6 +58,7 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   pause_ocr_when_unfocused: true,
   default_include_demo: false,
   discord_rpc_enabled: true,
+  ...DEFAULT_HOTKEYS,
 };
 
 const OCR_ENGINE_OPTIONS: {
@@ -57,9 +66,9 @@ const OCR_ENGINE_OPTIONS: {
   label: string;
   sub: string;
 }[] = [
-  { id: "windows", label: "Windows OCR", sub: "Standard · Fast" },
-  { id: "scene_text", label: "PP-OCRv4 CPU", sub: "Neural · Max Accuracy" },
+  { id: "scene_text", label: "PP-OCRv4 CPU", sub: "Default · Max Accuracy" },
   { id: "hybrid", label: "Hybrid", sub: "Fast + PP-OCRv4" },
+  { id: "windows", label: "Windows OCR", sub: "Standard · Fast" },
 ];
 
 const POLL_OPTIONS: { ms: number; label: string; sub: string }[] = [
@@ -68,11 +77,88 @@ const POLL_OPTIONS: { ms: number; label: string; sub: string }[] = [
   { ms: 1000, label: "1000ms", sub: "Low CPU" },
 ];
 
-const HOTKEY_ROWS: { keys: string; action: string }[] = [
-  { keys: "Ctrl+Shift+O", action: "Toggle In-Game HUD Overlay" },
-  { keys: "Ctrl+Shift+L", action: "Lock / Unlock Overlay Dragging" },
-  { keys: "Ctrl+Shift+N", action: "Respawned (End Life & Start Fresh)" },
+const HOTKEY_CONFIG_ROWS: { field: HotkeyField; action: string }[] = [
+  { field: "hotkey_toggle_overlay", action: "Toggle In-Game HUD Overlay" },
+  { field: "hotkey_toggle_lock", action: "Lock / Unlock Overlay Dragging" },
+  { field: "hotkey_respawn", action: "Respawned (End Life & Start Fresh)" },
 ];
+
+function formatRecordedHotkey(e: KeyboardEvent): { shortcut: string | null; error?: string } {
+  const code = e.code;
+  if (
+    code === "ControlLeft" ||
+    code === "ControlRight" ||
+    code === "ShiftLeft" ||
+    code === "ShiftRight" ||
+    code === "AltLeft" ||
+    code === "AltRight" ||
+    code === "MetaLeft" ||
+    code === "MetaRight"
+  ) {
+    return { shortcut: null };
+  }
+
+  let keyName: string | null = null;
+  let allowBare = false;
+
+  if (/^Key[A-Z]$/.test(code)) {
+    keyName = code.slice(3);
+  } else if (/^Digit[0-9]$/.test(code)) {
+    keyName = code.slice(5);
+  } else if (/^F([1-9]|1[0-2])$/.test(code)) {
+    keyName = code;
+    allowBare = true;
+  } else if (/^Numpad[0-9]$/.test(code)) {
+    keyName = code;
+    allowBare = true;
+  } else if (
+    code === "Insert" ||
+    code === "Delete" ||
+    code === "Home" ||
+    code === "End" ||
+    code === "PageUp" ||
+    code === "PageDown" ||
+    code === "Pause"
+  ) {
+    keyName = code;
+    allowBare = true;
+  } else if (
+    code === "Backquote" ||
+    code === "Minus" ||
+    code === "Equal" ||
+    code === "BracketLeft" ||
+    code === "BracketRight" ||
+    code === "Backslash" ||
+    code === "Semicolon" ||
+    code === "Quote" ||
+    code === "Comma" ||
+    code === "Period" ||
+    code === "Slash" ||
+    code === "Space" ||
+    code === "Tab"
+  ) {
+    keyName = code;
+  }
+
+  if (!keyName) {
+    return { shortcut: null, error: `Unsupported key "${code}".` };
+  }
+
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Super");
+
+  if (mods.length === 0 && !allowBare) {
+    return {
+      shortcut: null,
+      error: `Add Ctrl, Alt, or Shift with "${keyName}", or use F1–F12 / Numpad.`,
+    };
+  }
+
+  return { shortcut: [...mods, keyName].join("+") };
+}
 
 function triggerDownload(filename: string, content: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
@@ -170,11 +256,12 @@ export function SettingsView(props: {
   const [demoBusy, setDemoBusy] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wipingData, setWipingData] = useState(false);
+  const [recordingHotkey, setRecordingHotkey] = useState<HotkeyField | null>(null);
 
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
     initialUpdateResult ?? null
   );
-  const [appVersion, setAppVersion] = useState("0.1.2");
+  const [appVersion, setAppVersion] = useState("0.1.8");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [installProgress, setInstallProgress] = useState(0);
@@ -212,12 +299,13 @@ export function SettingsView(props: {
 
   useEffect(() => {
     let active = true;
+    let unlistenScene: (() => void) | null = null;
     Promise.all([
       api.getAppSettings().catch(() => DEFAULT_APP_SETTINGS),
       api.getOcrConfig().catch(() => null),
       api.getAppDataSummary().catch(() => null),
       api.hasDemoData().catch(() => false),
-      getVersion().catch(() => "0.1.2"),
+      getVersion().catch(() => "0.1.8"),
       api.getSceneOcrStatus().catch(() => null),
     ]).then(([appSet, ocr, summary, demo, ver, sceneStatus]) => {
       if (!active) return;
@@ -228,12 +316,51 @@ export function SettingsView(props: {
       if (ver) setAppVersion(ver);
       if (sceneStatus) setSceneOcrStatus(sceneStatus);
     });
+
+    api
+      .onSceneOcrStatus((st) => {
+        if (active) setSceneOcrStatus(st);
+      })
+      .then((fn) => {
+        if (active) unlistenScene = fn;
+        else fn();
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
+      if (unlistenScene) unlistenScene();
     };
   }, []);
 
+  useEffect(() => {
+    if (!recordingHotkey) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === "Escape") {
+        setRecordingHotkey(null);
+        return;
+      }
+      const { shortcut, error } = formatRecordedHotkey(e);
+      if (error) {
+        flashError(error);
+        return;
+      }
+      if (!shortcut) return;
+      const targetField = recordingHotkey;
+      setRecordingHotkey(null);
+      void updateAppSettings(
+        { [targetField]: shortcut } as Partial<AppSettings>,
+        `Hotkey updated to ${shortcut}`
+      );
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [recordingHotkey, settings]);
+
   const updateAppSettings = async (patch: Partial<AppSettings>, label = "Saved") => {
+    const prev = settings;
     const next: AppSettings = { ...settings, ...patch };
     setSettings(next);
     try {
@@ -241,6 +368,7 @@ export function SettingsView(props: {
       setSettings(persisted);
       flashSaved(label);
     } catch (err) {
+      setSettings(prev);
       flashError(`Failed to save settings: ${String(err)}`);
     }
   };
@@ -748,7 +876,7 @@ export function SettingsView(props: {
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {OCR_ENGINE_OPTIONS.map((opt) => {
-                  const active = (ocrConfig?.ocr_engine ?? "windows") === opt.id;
+                  const active = (ocrConfig?.ocr_engine ?? "scene_text") === opt.id;
                   return (
                     <button
                       key={opt.id}
@@ -791,19 +919,23 @@ export function SettingsView(props: {
                 ) : (
                   <>
                     <span className="text-zinc-400">
-                      PP-OCRv4 neural models not downloaded yet (11.8 MB, runs 100% locally on CPU)
+                      {downloadingModels || sceneOcrStatus?.downloading
+                        ? "Downloading PP-OCRv4 neural models (11.8 MB) in background..."
+                        : "PP-OCRv4 neural models not downloaded yet (11.8 MB, runs 100% locally on CPU)"}
                     </span>
                     <button
                       type="button"
-                      disabled={downloadingModels}
+                      disabled={downloadingModels || Boolean(sceneOcrStatus?.downloading)}
                       onClick={handleDownloadSceneModels}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-400/15 hover:bg-sky-400/25 border border-sky-400/40 text-sky-300 font-semibold transition-colors disabled:opacity-50 cursor-pointer"
                     >
                       <Download
-                        className={`h-3 w-3 ${downloadingModels ? "animate-bounce" : ""}`}
+                        className={`h-3 w-3 ${
+                          downloadingModels || sceneOcrStatus?.downloading ? "animate-bounce" : ""
+                        }`}
                       />
                       <span>
-                        {downloadingModels
+                        {downloadingModels || sceneOcrStatus?.downloading
                           ? "Downloading..."
                           : "Download PP-OCRv4 Models (11.8 MB)"}
                       </span>
@@ -1161,25 +1293,64 @@ export function SettingsView(props: {
                   Global Hotkeys &amp; About
                 </h2>
               </div>
-              <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-[10px] font-mono text-zinc-400">
-                Active In-Game
-              </span>
+              <button
+                type="button"
+                disabled={
+                  (settings.hotkey_toggle_overlay ?? DEFAULT_HOTKEYS.hotkey_toggle_overlay) ===
+                    DEFAULT_HOTKEYS.hotkey_toggle_overlay &&
+                  (settings.hotkey_toggle_lock ?? DEFAULT_HOTKEYS.hotkey_toggle_lock) ===
+                    DEFAULT_HOTKEYS.hotkey_toggle_lock &&
+                  (settings.hotkey_respawn ?? DEFAULT_HOTKEYS.hotkey_respawn) ===
+                    DEFAULT_HOTKEYS.hotkey_respawn
+                }
+                onClick={() => {
+                  setRecordingHotkey(null);
+                  void updateAppSettings(
+                    { ...DEFAULT_HOTKEYS },
+                    "Hotkeys reset to defaults"
+                  );
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[10px] font-mono text-zinc-300 transition-colors disabled:opacity-40 cursor-pointer"
+                title="Reset all global hotkeys to default bindings"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                <span>Reset Defaults</span>
+              </button>
             </div>
 
             <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 overflow-hidden divide-y divide-zinc-800/70">
-              {HOTKEY_ROWS.map((row) => (
-                <div
-                  key={row.keys}
-                  className="grid grid-cols-12 items-center px-3.5 py-2.5 text-xs"
-                >
-                  <div className="col-span-5">
-                    <kbd className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-emerald-300">
-                      {row.keys}
-                    </kbd>
+              {HOTKEY_CONFIG_ROWS.map((row) => {
+                const isRecording = recordingHotkey === row.field;
+                const currentBinding =
+                  settings[row.field] || DEFAULT_HOTKEYS[row.field];
+                return (
+                  <div
+                    key={row.field}
+                    className="grid grid-cols-12 items-center gap-2 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="col-span-5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRecordingHotkey(isRecording ? null : row.field)
+                        }
+                        title="Click and press a new key combination (Esc to cancel)"
+                        className={`font-mono text-[11px] font-semibold px-2 py-1 rounded border transition-colors cursor-pointer ${
+                          isRecording
+                            ? "bg-amber-500/20 border-amber-400/60 text-amber-300 animate-pulse"
+                            : "bg-zinc-900 border-zinc-700 text-emerald-300 hover:border-sky-400/60 hover:text-sky-200"
+                        }`}
+                      >
+                        {isRecording ? "Press keys… (Esc)" : currentBinding}
+                      </button>
+                    </div>
+                    <div className="col-span-7 text-zinc-300">{row.action}</div>
                   </div>
-                  <div className="col-span-7 text-zinc-300">{row.action}</div>
-                </div>
-              ))}
+                );
+              })}
+            </div>
+            <div className="text-[11px] text-zinc-500 px-1 -mt-2">
+              Click any shortcut above to rebind it (active in-game immediately).
             </div>
 
             <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5">

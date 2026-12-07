@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use image::imageops::{crop_imm, resize, FilterType};
@@ -60,6 +61,8 @@ pub struct SceneOcrStatus {
     pub recognition_bytes: u64,
     pub total_download_mb: f64,
     pub engine_loaded: bool,
+    #[serde(default)]
+    pub downloading: bool,
 }
 
 pub struct PpOcrEngine {
@@ -89,9 +92,22 @@ impl PpOcrEngine {
 }
 
 static ENGINE_CACHE: OnceLock<Mutex<Option<PpOcrEngine>>> = OnceLock::new();
+static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+static DOWNLOAD_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 fn engine_cache() -> &'static Mutex<Option<PpOcrEngine>> {
     ENGINE_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn download_lock() -> &'static tokio::sync::Mutex<()> {
+    DOWNLOAD_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+struct ResetDownloadingGuard;
+impl Drop for ResetDownloadingGuard {
+    fn drop(&mut self) {
+        DOWNLOADING.store(false, Ordering::SeqCst);
+    }
 }
 
 pub fn models_dir() -> PathBuf {
@@ -123,6 +139,7 @@ pub fn get_status() -> SceneOcrStatus {
         recognition_bytes: rec_bytes,
         total_download_mb: 11.8,
         engine_loaded,
+        downloading: DOWNLOADING.load(Ordering::SeqCst),
     }
 }
 
@@ -163,6 +180,18 @@ async fn download_model_atomic(
 }
 
 pub async fn download_models() -> Result<SceneOcrStatus, String> {
+    let _guard = download_lock().lock().await;
+
+    if get_status().models_ready {
+        tokio::task::spawn_blocking(ensure_engine_loaded)
+            .await
+            .map_err(|e| format!("Model init task panicked: {e}"))??;
+        return Ok(get_status());
+    }
+
+    DOWNLOADING.store(true, Ordering::SeqCst);
+    let _reset = ResetDownloadingGuard;
+
     let dir = models_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed creating models directory {}: {e}", dir.display()))?;
@@ -188,6 +217,7 @@ pub async fn download_models() -> Result<SceneOcrStatus, String> {
         .await
         .map_err(|e| format!("Model init task panicked: {e}"))??;
 
+    drop(_reset);
     Ok(get_status())
 }
 
@@ -620,6 +650,32 @@ pub fn run_scene_ocr_grayscale_bgra(bgra: &[u8], w: u32, h: u32) -> Result<Strin
         }
     }
     engine.detect_and_recognize(&rgb)
+}
+
+/// Detect text bounding boxes + recognized strings inside an RGBA image using DBNet++ + PP-OCRv4.
+/// Used by Auto-Calibrate to smart-snap HUD ROIs on ultrawide / non-16:9 displays.
+pub fn detect_text_boxes_with_text_rgba(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+) -> Result<Vec<(u32, u32, u32, u32, String)>, String> {
+    ensure_engine_loaded()?;
+    let rgb = rgba_to_rgb_image(rgba, w, h)?;
+    let guard = engine_cache().lock().map_err(|e| e.to_string())?;
+    let engine = guard
+        .as_ref()
+        .ok_or_else(|| "PP-OCRv4 engine unavailable".to_string())?;
+    let boxes = detect_text_boxes(&engine.det_model, &rgb)?;
+    let mut results = Vec::with_capacity(boxes.len());
+    for (bx, by, bw, bh) in boxes {
+        let crop = crop_imm(&rgb, bx, by, bw, bh).to_image();
+        if let Ok((text, conf)) = recognize_crop_rgb(&engine.rec_model, &crop) {
+            if !text.trim().is_empty() && conf >= 0.25 {
+                results.push((bx, by, bw, bh, text));
+            }
+        }
+    }
+    Ok(results)
 }
 
 #[cfg(test)]

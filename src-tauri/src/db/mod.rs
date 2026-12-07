@@ -149,7 +149,7 @@ pub struct OcrConfig {
 }
 
 fn default_ocr_engine() -> String {
-    "windows".to_string()
+    "scene_text".to_string()
 }
 
 impl Default for OcrConfig {
@@ -236,6 +236,12 @@ pub struct AppSettings {
     pub default_include_demo: bool,
     #[serde(default = "default_true")]
     pub discord_rpc_enabled: bool,
+    #[serde(default = "default_hotkey_overlay")]
+    pub hotkey_toggle_overlay: String,
+    #[serde(default = "default_hotkey_lock")]
+    pub hotkey_toggle_lock: String,
+    #[serde(default = "default_hotkey_respawn")]
+    pub hotkey_respawn: String,
 }
 
 fn default_overlay_opacity() -> f64 {
@@ -244,6 +250,18 @@ fn default_overlay_opacity() -> f64 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_hotkey_overlay() -> String {
+    "Ctrl+Shift+O".to_string()
+}
+
+fn default_hotkey_lock() -> String {
+    "Ctrl+Shift+L".to_string()
+}
+
+fn default_hotkey_respawn() -> String {
+    "Ctrl+Shift+N".to_string()
 }
 
 impl Default for AppSettings {
@@ -260,6 +278,9 @@ impl Default for AppSettings {
             pause_ocr_when_unfocused: true,
             default_include_demo: false,
             discord_rpc_enabled: true,
+            hotkey_toggle_overlay: default_hotkey_overlay(),
+            hotkey_toggle_lock: default_hotkey_lock(),
+            hotkey_respawn: default_hotkey_respawn(),
         }
     }
 }

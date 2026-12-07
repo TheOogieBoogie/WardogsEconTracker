@@ -211,6 +211,7 @@ export interface SceneOcrStatus {
   recognition_bytes: number;
   total_download_mb: number;
   engine_loaded: boolean;
+  downloading?: boolean;
 }
 
 export interface MonitorInfo {
@@ -244,6 +245,24 @@ export interface OcrTestResult {
   detected_gear: DetectedHudGear | null;
   feed_entries: CashFeedEntry[];
   preview_png_base64: string;
+}
+
+export interface AutoCalibrateResult {
+  monitor: MonitorInfo | null;
+  monitor_index: number;
+  screenshot_png_base64: string | null;
+  image_width: number;
+  image_height: number;
+  cash_roi: RoiRect;
+  cash_feed_roi: RoiRect;
+  gear_hud_roi: RoiRect;
+  cash_test: OcrTestResult;
+  feed_test: OcrTestResult;
+  gear_test: OcrTestResult;
+  snapped_cash: boolean;
+  snapped_gear: boolean;
+  models_auto_downloaded: boolean;
+  used_engine: OcrEngineMode | string;
 }
 
 export interface OverlayState {
@@ -405,6 +424,9 @@ export interface AppSettings {
   pause_ocr_when_unfocused: boolean;
   default_include_demo: boolean;
   discord_rpc_enabled?: boolean;
+  hotkey_toggle_overlay?: string;
+  hotkey_toggle_lock?: string;
+  hotkey_respawn?: string;
 }
 
 export interface AppDataSummary {
