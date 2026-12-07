@@ -224,11 +224,111 @@ fn extract_event_reason(note: Option<&str>, event_type: &str) -> String {
     friendly_event_type_reason(event_type).to_string()
 }
 
+fn merge_fuzzy_reason_buckets(
+    map: HashMap<(String, String), (i64, i64)>,
+    extra_canonicals: &[String],
+) -> Vec<ReasonBreakdown> {
+    let mut items: Vec<(String, String, String, bool, usize, i64, i64)> = map
+        .into_iter()
+        .map(|((reason, event_type), (count, total_amount))| {
+            let skel = crate::capture::event_label_skeleton(&reason);
+            let is_canon =
+                crate::capture::is_known_canonical_event_label(&reason, extra_canonicals);
+            let space_count = reason.chars().filter(|&c| c == ' ').count();
+            (
+                reason,
+                event_type,
+                skel,
+                is_canon,
+                space_count,
+                count,
+                total_amount,
+            )
+        })
+        .collect();
+
+    // Prioritize known canonical labels, then labels with proper word spacing, then higher frequency,
+    // then longer (non-truncated) spelling over dropped-character typos.
+    items.sort_by(|a, b| {
+        b.3.cmp(&a.3)
+            .then_with(|| b.4.cmp(&a.4))
+            .then_with(|| b.5.cmp(&a.5))
+            .then_with(|| b.6.cmp(&a.6))
+            .then_with(|| b.0.len().cmp(&a.0.len()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    // (display_reason, event_type, skeleton, is_canonical, count, total_amount)
+    let mut clusters: Vec<(String, String, String, bool, i64, i64)> = Vec::new();
+
+    for (reason, event_type, skel, is_canon, _spaces, count, total_amount) in items {
+        let mut merged_idx: Option<usize> = None;
+        for (idx, cluster) in clusters.iter().enumerate() {
+            if cluster.1 != event_type {
+                continue;
+            }
+            if !skel.is_empty() && cluster.2 == skel {
+                merged_idx = Some(idx);
+                break;
+            }
+            // Never merge two distinct known canonical event names
+            if is_canon && cluster.3 {
+                continue;
+            }
+            let min_len = skel.len().min(cluster.2.len());
+            if min_len >= 8 {
+                let max_dist = if min_len >= 13 { 2 } else { 1 };
+                if skel.len().abs_diff(cluster.2.len()) <= max_dist
+                    && crate::capture::levenshtein(&skel, &cluster.2) <= max_dist
+                {
+                    merged_idx = Some(idx);
+                    break;
+                }
+            }
+        }
+
+        if let Some(idx) = merged_idx {
+            clusters[idx].4 += count;
+            clusters[idx].5 += total_amount;
+        } else {
+            clusters.push((reason, event_type, skel, is_canon, count, total_amount));
+        }
+    }
+
+    let mut out: Vec<ReasonBreakdown> = clusters
+        .into_iter()
+        .map(|(reason, event_type, _, _, count, total_amount)| ReasonBreakdown {
+            reason,
+            event_type,
+            count,
+            total_amount,
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.total_amount
+            .cmp(&a.total_amount)
+            .then_with(|| a.reason.cmp(&b.reason))
+    });
+    out.truncate(10);
+    out
+}
+
 fn compute_reason_breakdowns(
     db: &Database,
     include_demo: bool,
     since_iso: Option<&str>,
 ) -> Result<(Vec<ReasonBreakdown>, Vec<ReasonBreakdown>), String> {
+    let extra_canonicals: Vec<String> = crate::catalog::metaforge::load_metaforge_bundle(db)
+        .economy
+        .map(|e| {
+            e.actions
+                .into_iter()
+                .map(|a| a.player_label.trim().to_string())
+                .filter(|l| l.len() >= 3)
+                .collect()
+        })
+        .unwrap_or_default();
+
     let include_demo_int = i64::from(include_demo);
     let mut stmt = db
         .conn
@@ -258,7 +358,8 @@ fn compute_reason_breakdowns(
         if delta == 0 {
             continue;
         }
-        let reason = extract_event_reason(note.as_deref(), &event_type);
+        let raw_reason = extract_event_reason(note.as_deref(), &event_type);
+        let reason = crate::capture::canonicalize_event_label(&raw_reason, &extra_canonicals);
         let key = (reason, event_type);
         let entry = if delta > 0 {
             income_map.entry(key).or_insert((0, 0))
@@ -269,37 +370,8 @@ fn compute_reason_breakdowns(
         entry.1 += delta.abs();
     }
 
-    let mut top_income_sources: Vec<ReasonBreakdown> = income_map
-        .into_iter()
-        .map(|((reason, event_type), (count, total_amount))| ReasonBreakdown {
-            reason,
-            event_type,
-            count,
-            total_amount,
-        })
-        .collect();
-    top_income_sources.sort_by(|a, b| {
-        b.total_amount
-            .cmp(&a.total_amount)
-            .then_with(|| a.reason.cmp(&b.reason))
-    });
-    top_income_sources.truncate(10);
-
-    let mut top_expense_reasons: Vec<ReasonBreakdown> = expense_map
-        .into_iter()
-        .map(|((reason, event_type), (count, total_amount))| ReasonBreakdown {
-            reason,
-            event_type,
-            count,
-            total_amount,
-        })
-        .collect();
-    top_expense_reasons.sort_by(|a, b| {
-        b.total_amount
-            .cmp(&a.total_amount)
-            .then_with(|| a.reason.cmp(&b.reason))
-    });
-    top_expense_reasons.truncate(10);
+    let top_income_sources = merge_fuzzy_reason_buckets(income_map, &extra_canonicals);
+    let top_expense_reasons = merge_fuzzy_reason_buckets(expense_map, &extra_canonicals);
 
     Ok((top_income_sources, top_expense_reasons))
 }
@@ -1311,5 +1383,83 @@ mod tests {
         assert_eq!(report.kit_rankings[0].kit_name, "M500");
         assert!(report.overview.best_kit_name.is_none());
         assert_eq!(report.overview.worst_kit_name.as_deref(), Some("M500"));
+    }
+
+    #[test]
+    fn test_reason_breakdown_merges_ocr_variants_and_preserves_distinct_events() {
+        let db = Database::open_in_memory().unwrap();
+        let session = db.create_session(Some(10_000), false, None).unwrap();
+        let m = db.create_match(&session.id, "Test Map", Some(10_000)).unwrap();
+        let mut life = db
+            .create_life(&session.id, &m.id, None, "M500", &[], 0)
+            .unwrap();
+        life.gross_earnings = 15_000;
+        life.is_active = false;
+        db.update_life(&life).unwrap();
+
+        let events = [
+            (1800, "Supplies Deposited"),
+            (1800, "Supplies Deposited"),
+            (1800, "Supplies Deposited"),
+            (1200, "Supplies Delivered"),
+            (1200, "Supplies Delivered"),
+            (1163, "Supplies Delivered"),
+            (1750, "Suppliesdelivered"),
+            (1750, "Suppliesdelivered"),
+            (250, "Control Zone Entered"),
+            (250, "Control Z0ne Entered"),
+            (200, "Control Zone Presence"),
+            (200, "Control Zonepresence"),
+            // Novel unknown event with missing space + dropped character
+            (500, "Convoy Escorted"),
+            (500, "Convoyescorted"),
+            (500, "Convoy Escortd"),
+        ];
+
+        let mut bankroll = 10_000;
+        for (delta, note) in events {
+            bankroll += delta;
+            db.insert_cash_event(
+                &session.id,
+                &m.id,
+                Some(&life.id),
+                delta,
+                bankroll,
+                "earning",
+                "ocr",
+                Some(note),
+            )
+            .unwrap();
+        }
+
+        let report = compute_analytics(&db, false, None).unwrap();
+        let sources = &report.top_income_sources;
+        assert_eq!(
+            sources.len(),
+            5,
+            "Expected 5 merged income sources, got: {:?}",
+            sources
+        );
+
+        let find = |name: &str| sources.iter().find(|s| s.reason == name).unwrap();
+        let delivered = find("Supplies Delivered");
+        assert_eq!(delivered.count, 5);
+        assert_eq!(delivered.total_amount, 7063);
+
+        let deposited = find("Supplies Deposited");
+        assert_eq!(deposited.count, 3);
+        assert_eq!(deposited.total_amount, 5400);
+
+        let convoy = find("Convoy Escorted");
+        assert_eq!(convoy.count, 3);
+        assert_eq!(convoy.total_amount, 1500);
+
+        let cz_entered = find("Control Zone Entered");
+        assert_eq!(cz_entered.count, 2);
+        assert_eq!(cz_entered.total_amount, 500);
+
+        let cz_pres = find("Control Zone Presence");
+        assert_eq!(cz_pres.count, 2);
+        assert_eq!(cz_pres.total_amount, 400);
     }
 }

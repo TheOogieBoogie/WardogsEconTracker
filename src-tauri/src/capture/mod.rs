@@ -2163,7 +2163,7 @@ fn collapse_whitespace(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn levenshtein(a: &str, b: &str) -> usize {
+pub fn levenshtein(a: &str, b: &str) -> usize {
     let a_chars: Vec<char> = a.chars().collect();
     let b_chars: Vec<char> = b.chars().collect();
     let n = a_chars.len();
@@ -2643,6 +2643,188 @@ pub fn classify_feed_label(label: &str, delta: i64) -> String {
     "adjustment".to_string()
 }
 
+pub const CANONICAL_EVENT_LABELS: &[&str] = &[
+    "Control Zone Entered",
+    "Control Zone Presence",
+    "Control Zone Captured",
+    "Control Zone Defended",
+    "Control Zone Neutralized",
+    "Hot Zone Entered",
+    "Hot Zone Presence",
+    "Hot Zone Captured",
+    "Hot Zone Defended",
+    "Hot Zone Neutralized",
+    "Supplies Deposited",
+    "Supplies Delivered",
+    "Supplies Loaded",
+    "Supplies Unloaded",
+    "Supply Drop",
+    "Supply Run",
+    "Vehicle Refuelling",
+    "Vehicle Repairing",
+    "Vehicle Transport",
+    "Vehicle Spawn",
+    "Vehicle Destroyed",
+    "Vehicle Damaged",
+    "Vehicle Assist",
+    "Vehicle Resupply",
+    "Kill",
+    "Enemy Killed",
+    "Headshot Kill",
+    "Longshot Kill",
+    "Assist",
+    "Kill Assist",
+    "Revive",
+    "Teammate Revived",
+    "Squad Revive",
+    "Heal",
+    "Teammate Healed",
+    "Resupply",
+    "Teammate Resupplied",
+    "Ammo Resupply",
+    "Spot Assist",
+    "Driver Assist",
+    "Passenger Assist",
+    "Transport Drop",
+    "Base Captured",
+    "Objective Captured",
+    "Objective Defended",
+    "Match Bonus",
+    "Victory Bonus",
+    "Placement Bonus",
+];
+
+/// OCR-resilient fingerprint for event labels: strips spaces/punctuation, lowercases,
+/// and folds classic OCR letter/digit confusions (0→o, 1/|/l/i→i, 5→s, 3→e, 8→b).
+pub fn event_label_skeleton(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '|')
+        .map(|c| match c.to_ascii_lowercase() {
+            '0' => 'o',
+            '1' | '|' | 'l' | 'i' => 'i',
+            '5' => 's',
+            '3' => 'e',
+            '8' => 'b',
+            other => other,
+        })
+        .collect()
+}
+
+pub fn is_known_canonical_event_label(label: &str, extra_canonicals: &[String]) -> bool {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    CANONICAL_EVENT_LABELS
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(trimmed))
+        || extra_canonicals
+            .iter()
+            .any(|c| c.trim().eq_ignore_ascii_case(trimmed))
+}
+
+fn fix_in_word_ocr_digits(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (idx, &ch) in chars.iter().enumerate() {
+        let prev_alpha = idx > 0 && chars[idx - 1].is_ascii_alphabetic();
+        let next_alpha = idx + 1 < chars.len() && chars[idx + 1].is_ascii_alphabetic();
+        if ch == '0' && prev_alpha && next_alpha {
+            out.push('o');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Canonicalize a raw HUD cash-feed event label against built-in WARDOGS event names
+/// and optional MetaForge economy action labels. Fixes missing spaces ("Suppliesdelivered",
+/// "Control Zonepresence"), OCR character substitutions ("Control Z0ne Entered"), and
+/// minor single/double-character insertions or drops ("Control Zone Entereed").
+pub fn canonicalize_event_label(raw: &str, extra_canonicals: &[String]) -> String {
+    let cleaned = collapse_whitespace(raw.trim());
+    if cleaned.is_empty() {
+        return String::new();
+    }
+
+    let skel = event_label_skeleton(&cleaned);
+    if skel.is_empty() {
+        return to_title_case(&cleaned);
+    }
+
+    // Pass 1: Exact skeleton match (handles missing/extra spaces, casing, 0/o, 1/l/i, 5/s)
+    for &canon in CANONICAL_EVENT_LABELS {
+        if event_label_skeleton(canon) == skel {
+            return canon.to_string();
+        }
+    }
+    for canon in extra_canonicals {
+        let ct = canon.trim();
+        if ct.len() >= 3 && event_label_skeleton(ct) == skel {
+            return ct.to_string();
+        }
+    }
+
+    // Pass 2: Fuzzy Levenshtein on skeleton against canonical labels
+    if skel.len() >= 6 {
+        let mut best: Option<(usize, usize, bool, String)> = None;
+        let eval_candidate = |cand: &str,
+                              is_builtin: bool,
+                              best: &mut Option<(usize, usize, bool, String)>| {
+            let c_skel = event_label_skeleton(cand);
+            let clen = c_skel.len();
+            if clen < 6 {
+                return;
+            }
+            let max_dist = if clen <= 10 {
+                1
+            } else if clen <= 17 {
+                2
+            } else if skel.len() >= 4 && c_skel.len() >= 4 && skel[..4] == c_skel[..4] {
+                3
+            } else {
+                2
+            };
+            let len_diff = skel.len().abs_diff(clen);
+            if len_diff > max_dist {
+                return;
+            }
+            let d = levenshtein(&skel, &c_skel);
+            if d <= max_dist {
+                let replace = match best {
+                    None => true,
+                    Some((bd, bdiff, b_builtin, _)) => {
+                        d < *bd
+                            || (d == *bd && len_diff < *bdiff)
+                            || (d == *bd && len_diff == *bdiff && is_builtin && !*b_builtin)
+                    }
+                };
+                if replace {
+                    *best = Some((d, len_diff, is_builtin, cand.to_string()));
+                }
+            }
+        };
+
+        for &canon in CANONICAL_EVENT_LABELS {
+            eval_candidate(canon, true, &mut best);
+        }
+        for canon in extra_canonicals {
+            let ct = canon.trim();
+            if ct.len() >= 6 {
+                eval_candidate(ct, false, &mut best);
+            }
+        }
+
+        if let Some((_, _, _, matched)) = best {
+            return matched;
+        }
+    }
+
+    // Pass 3: Clean fallback for novel/future event names
+    to_title_case(&fix_in_word_ocr_digits(&cleaned))
+}
+
 fn to_title_case(s: &str) -> String {
     s.split_whitespace()
         .map(|word| {
@@ -2791,7 +2973,7 @@ pub fn parse_cash_feed(raw_text: &str) -> Vec<CashFeedEntry> {
                 );
                 let alpha_count = cleaned.chars().filter(|c| c.is_alphabetic()).count();
                 if alpha_count >= 3 {
-                    let label = to_title_case(&cleaned);
+                    let label = canonicalize_event_label(&cleaned, &[]);
                     let delta = if sign == '+' { abs_val } else { -abs_val };
                     let inferred_type = classify_feed_label(&label, delta);
                     entries.push(CashFeedEntry {
@@ -2835,7 +3017,7 @@ impl FeedDiffTracker {
 
         let curr_keys: Vec<(String, i64)> = current
             .iter()
-            .map(|e| (e.label.clone(), e.delta))
+            .map(|e| (event_label_skeleton(&e.label), e.delta))
             .collect();
 
         if self.prev == curr_keys {
@@ -3379,5 +3561,28 @@ AB -$10
             "Expected auto-calibrate to read/snap $15,481, got raw={:?}",
             res.cash_test.raw_text
         );
+    }
+
+    #[test]
+    fn test_canonicalize_event_label_merges_ocr_typos_and_missing_spaces() {
+        // Exact user-reported OCR variants
+        assert_eq!(canonicalize_event_label("Suppliesdelivered", &[]), "Supplies Delivered");
+        assert_eq!(canonicalize_event_label("Control Z0ne Entered", &[]), "Control Zone Entered");
+        assert_eq!(canonicalize_event_label("Control Zonepresence", &[]), "Control Zone Presence");
+        // Extra/dropped characters & lookalikes
+        assert_eq!(canonicalize_event_label("Control Zone Entereed", &[]), "Control Zone Entered");
+        assert_eq!(canonicalize_event_label("Supplies Deposlted", &[]), "Supplies Deposited");
+        assert_eq!(canonicalize_event_label("Vehicle Refueling", &[]), "Vehicle Refuelling");
+        // Distinct events must stay distinct
+        assert_eq!(canonicalize_event_label("Supplies Deposited", &[]), "Supplies Deposited");
+        assert_eq!(canonicalize_event_label("Supplies Delivered", &[]), "Supplies Delivered");
+
+        // FeedDiffTracker treats OCR-jittered labels as the same event across frames
+        let mut tracker = FeedDiffTracker::new();
+        let frame1 = parse_cash_feed("Control Z0ne Entered +$250");
+        assert_eq!(frame1[0].label, "Control Zone Entered");
+        assert_eq!(tracker.diff(&frame1).len(), 1);
+        let frame2 = parse_cash_feed("Control Zone Entered +$250");
+        assert_eq!(tracker.diff(&frame2).len(), 0);
     }
 }

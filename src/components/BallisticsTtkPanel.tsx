@@ -104,7 +104,7 @@ export function RecoilPatternSvg({
 }) {
   if (!points || points.length < 2) return null;
 
-  // Build cumulative recoil path
+  // Build cumulative recoil path (degrees of pitch/yaw)
   const cumulative: { x: number; y: number }[] = [{ x: 0, y: 0 }];
   let cx = 0;
   let cy = 0;
@@ -116,24 +116,38 @@ export function RecoilPatternSvg({
 
   const xs = cumulative.map((p) => p.x);
   const ys = cumulative.map((p) => p.y);
-  const minX = Math.min(...xs, -0.5);
-  const maxX = Math.max(...xs, 0.5);
+  const maxAbsX = Math.max(...xs.map((v) => Math.abs(v)), 0.1);
   const minY = Math.min(...ys, 0);
-  const maxY = Math.max(...ys, 1);
+  const maxY = Math.max(...ys, 0.1);
 
-  const pad = 12;
-  const w = 220;
-  const h = 130;
-  const spanX = Math.max(maxX - minX, 0.5);
-  const spanY = Math.max(maxY - minY, 1);
+  // True 1:1 isotropic scaling with a minimum 4° angular window so ultra-flat
+  // weapons (like the Super-45 at 1.5° climb) render at realistic proportions
+  // instead of zooming 15× and stretching horizontal micro-jitter.
+  const pad = 14;
+  const w = 240;
+  const h = 150;
+  const minSpan = 4.0;
+  const rawSpanX = maxAbsX * 2;
+  const rawSpanY = maxY - minY;
+  const degPerPx = Math.max(
+    Math.max(rawSpanX, minSpan) / (w - pad * 2),
+    Math.max(rawSpanY, minSpan) / (h - pad * 2)
+  );
+  const scale = 1 / degPerPx;
 
-  const mapX = (x: number) => pad + ((x - minX) / spanX) * (w - pad * 2);
-  const mapY = (y: number) => h - pad - ((y - minY) / spanY) * (h - pad * 2);
+  const cx0 = w / 2;
+  const mapX = (x: number) => cx0 + x * scale;
+  const mapY = (y: number) => h - pad - (y - minY) * scale;
 
-  const poly = cumulative.map((p) => `${mapX(p.x).toFixed(1)},${mapY(p.y).toFixed(1)}`).join(" ");
+  const poly = cumulative
+    .map((p) => `${mapX(p.x).toFixed(1)},${mapY(p.y).toFixed(1)}`)
+    .join(" ");
+  const firstPt = cumulative[0];
+  const lastPt = cumulative[cumulative.length - 1];
 
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className={className}>
+      {/* Vertical center axis (x = 0°) */}
       <line
         x1={mapX(0)}
         y1={pad}
@@ -143,23 +157,47 @@ export function RecoilPatternSvg({
         strokeDasharray="3 3"
         strokeWidth="1"
       />
+      {/* Horizontal baseline (y = 0°) */}
+      <line
+        x1={pad}
+        y1={mapY(0)}
+        x2={w - pad}
+        y2={mapY(0)}
+        stroke="#27272a"
+        strokeDasharray="3 3"
+        strokeWidth="1"
+      />
+      {/* Scale telemetry label */}
+      <text
+        x={w - 6}
+        y={11}
+        textAnchor="end"
+        fill="#71717a"
+        fontSize="8.5"
+        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+      >
+        {`Climb ${maxY.toFixed(1)}° · Drift ±${maxAbsX.toFixed(1)}° (1:1)`}
+      </text>
       <polyline
         fill="none"
         stroke="#38bdf8"
-        strokeWidth="2"
+        strokeWidth="1.75"
         strokeLinejoin="round"
         strokeLinecap="round"
         points={poly}
       />
-      {cumulative.map((p, i) => (
+      {cumulative.slice(1, -1).map((p, i) => (
         <circle
-          key={i}
+          key={i + 1}
           cx={mapX(p.x)}
           cy={mapY(p.y)}
-          r={i === 0 ? 3.5 : i === cumulative.length - 1 ? 3 : 1.8}
-          fill={i === 0 ? "#10b981" : i === cumulative.length - 1 ? "#f43f5e" : "#7dd3fc"}
+          r={1.5}
+          fill="#7dd3fc"
+          fillOpacity={0.85}
         />
       ))}
+      <circle cx={mapX(firstPt.x)} cy={mapY(firstPt.y)} r={3.5} fill="#10b981" />
+      <circle cx={mapX(lastPt.x)} cy={mapY(lastPt.y)} r={3} fill="#f43f5e" />
     </svg>
   );
 }
