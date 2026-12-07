@@ -2,6 +2,7 @@ pub mod analytics;
 pub mod capture;
 pub mod catalog;
 pub mod db;
+pub mod discord_rpc;
 pub mod tracker;
 
 use analytics::AnalyticsReport;
@@ -46,10 +47,14 @@ pub struct AppState {
     pub tracker: Mutex<TrackerEngine>,
     pub capture_stop: Mutex<Option<Arc<AtomicBool>>>,
     pub steam_players_cache: Mutex<Option<(std::time::Instant, catalog::metaforge::SteamPlayersSnapshot)>>,
+    pub discord_rpc: discord_rpc::DiscordRpcManager,
 }
 
 fn emit_live_state(app: &AppHandle, snap: &LiveStateSnapshot) {
     let _ = app.emit("economy:state", snap);
+    if let Some(st) = app.try_state::<AppState>() {
+        st.discord_rpc.update_from_snapshot(snap);
+    }
 }
 
 // ── Catalog Commands ─────────────────────────────────────────────────────────
@@ -874,6 +879,7 @@ fn save_app_settings(
         let db = state.db.lock().map_err(|e| e.to_string())?;
         db.save_app_settings(&settings)?;
     }
+    state.discord_rpc.set_enabled(settings.discord_rpc_enabled);
     let _ = app.emit("settings:updated", &settings);
     Ok(settings)
 }
@@ -1041,11 +1047,13 @@ fn register_global_hotkeys(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let database = Database::open_default().expect("Failed to initialize SQLite database");
+    let initial_discord_rpc = database.get_app_settings().discord_rpc_enabled;
     let app_state = AppState {
         db: Mutex::new(database),
         tracker: Mutex::new(TrackerEngine::new()),
         capture_stop: Mutex::new(None),
         steam_players_cache: Mutex::new(None),
+        discord_rpc: discord_rpc::DiscordRpcManager::start(initial_discord_rpc),
     };
 
     tauri::Builder::default()
@@ -1107,6 +1115,7 @@ pub fn run() {
                         WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
                     ) {
                         let st = app_handle.state::<AppState>();
+                        st.discord_rpc.shutdown();
                         if let Ok(mut stop_guard) = st.capture_stop.lock() {
                             if let Some(flag) = stop_guard.take() {
                                 flag.store(true, Ordering::SeqCst);

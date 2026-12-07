@@ -404,6 +404,7 @@ export interface AppSettings {
   overlay_y: number | null;
   pause_ocr_when_unfocused: boolean;
   default_include_demo: boolean;
+  discord_rpc_enabled?: boolean;
 }
 
 export interface AppDataSummary {

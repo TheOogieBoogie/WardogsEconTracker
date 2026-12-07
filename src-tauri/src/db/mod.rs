@@ -234,6 +234,8 @@ pub struct AppSettings {
     pub pause_ocr_when_unfocused: bool,
     #[serde(default)]
     pub default_include_demo: bool,
+    #[serde(default = "default_true")]
+    pub discord_rpc_enabled: bool,
 }
 
 fn default_overlay_opacity() -> f64 {
@@ -257,6 +259,7 @@ impl Default for AppSettings {
             overlay_y: None,
             pause_ocr_when_unfocused: true,
             default_include_demo: false,
+            discord_rpc_enabled: true,
         }
     }
 }

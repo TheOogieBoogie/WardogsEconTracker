@@ -49,6 +49,7 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   overlay_y: null,
   pause_ocr_when_unfocused: true,
   default_include_demo: false,
+  discord_rpc_enabled: true,
 };
 
 const OCR_ENGINE_OPTIONS: {
@@ -1179,6 +1180,22 @@ export function SettingsView(props: {
                   <div className="col-span-7 text-zinc-300">{row.action}</div>
                 </div>
               ))}
+            </div>
+
+            <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5">
+              <ToggleRow
+                label="Discord Rich Presence"
+                description="Display live WARDOGS session P/L & active gear on Discord with links to GitHub and igy6.win."
+                checked={settings.discord_rpc_enabled ?? true}
+                onChange={(v) =>
+                  void updateAppSettings(
+                    { discord_rpc_enabled: v },
+                    v
+                      ? "Discord Rich Presence enabled"
+                      : "Discord Rich Presence disabled"
+                  )
+                }
+              />
             </div>
           </div>
 
