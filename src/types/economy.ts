@@ -429,6 +429,15 @@ export interface AppSettings {
   hotkey_respawn?: string;
 }
 
+export interface HotkeyStatus {
+  toggle_overlay_ok: boolean;
+  toggle_lock_ok: boolean;
+  respawn_ok: boolean;
+  toggle_overlay_error: string | null;
+  toggle_lock_error: string | null;
+  respawn_error: string | null;
+}
+
 export interface AppDataSummary {
   db_path: string;
   catalog_count: number;

@@ -42,6 +42,16 @@ pub struct AppDataSummary {
     pub event_count: i64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HotkeyStatus {
+    pub toggle_overlay_ok: bool,
+    pub toggle_lock_ok: bool,
+    pub respawn_ok: bool,
+    pub toggle_overlay_error: Option<String>,
+    pub toggle_lock_error: Option<String>,
+    pub respawn_error: Option<String>,
+}
+
 pub struct AppState {
     pub db: Mutex<Database>,
     pub tracker: Mutex<TrackerEngine>,
@@ -49,6 +59,7 @@ pub struct AppState {
     pub watcher_stop: Arc<AtomicBool>,
     pub steam_players_cache: Mutex<Option<(std::time::Instant, catalog::metaforge::SteamPlayersSnapshot)>>,
     pub discord_rpc: discord_rpc::DiscordRpcManager,
+    pub hotkey_status: Mutex<HotkeyStatus>,
 }
 
 fn emit_live_state(app: &AppHandle, snap: &LiveStateSnapshot) {
@@ -995,6 +1006,12 @@ fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 }
 
 #[tauri::command]
+fn get_hotkey_status(state: State<'_, AppState>) -> Result<HotkeyStatus, String> {
+    let guard = state.hotkey_status.lock().map_err(|e| e.to_string())?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
 fn save_app_settings(
     mut settings: AppSettings,
     app: AppHandle,
@@ -1021,11 +1038,26 @@ fn save_app_settings(
     settings.hotkey_toggle_lock = norm_lk;
     settings.hotkey_respawn = norm_rs;
 
-    {
+    let hotkeys_changed = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
+        let prev = db.get_app_settings();
+        let changed = prev.hotkey_toggle_overlay != settings.hotkey_toggle_overlay
+            || prev.hotkey_toggle_lock != settings.hotkey_toggle_lock
+            || prev.hotkey_respawn != settings.hotkey_respawn;
         db.save_app_settings(&settings)?;
+        changed
+    };
+
+    let needs_reregister = hotkeys_changed
+        || state
+            .hotkey_status
+            .lock()
+            .map(|s| !s.toggle_overlay_ok || !s.toggle_lock_ok || !s.respawn_ok)
+            .unwrap_or(true);
+    if needs_reregister {
+        let _ = register_global_hotkeys_from_settings(&app, &settings);
     }
-    register_global_hotkeys_from_settings(&app, &settings)?;
+
     state.discord_rpc.set_enabled(settings.discord_rpc_enabled);
     let _ = app.emit("settings:updated", &settings);
     Ok(settings)
@@ -1288,30 +1320,45 @@ pub fn parse_shortcut_str(raw: &str) -> Result<(Shortcut, String), String> {
 fn register_global_hotkeys_from_settings(
     app: &AppHandle,
     settings: &AppSettings,
-) -> Result<(), String> {
+) -> HotkeyStatus {
     let defaults = AppSettings::default();
-    let (sc_ov, _) = parse_shortcut_str(&settings.hotkey_toggle_overlay)
-        .or_else(|_| parse_shortcut_str(&defaults.hotkey_toggle_overlay))?;
-    let (sc_lk, _) = parse_shortcut_str(&settings.hotkey_toggle_lock)
-        .or_else(|_| parse_shortcut_str(&defaults.hotkey_toggle_lock))?;
-    let (sc_rs, _) = parse_shortcut_str(&settings.hotkey_respawn)
-        .or_else(|_| parse_shortcut_str(&defaults.hotkey_respawn))?;
-
-    if sc_ov == sc_lk || sc_ov == sc_rs || sc_lk == sc_rs {
-        return Err("Duplicate global hotkeys are not allowed.".to_string());
-    }
+    let sc_ov = parse_shortcut_str(&settings.hotkey_toggle_overlay)
+        .or_else(|_| parse_shortcut_str(&defaults.hotkey_toggle_overlay))
+        .ok()
+        .map(|(s, _)| s);
+    let sc_lk = parse_shortcut_str(&settings.hotkey_toggle_lock)
+        .or_else(|_| parse_shortcut_str(&defaults.hotkey_toggle_lock))
+        .ok()
+        .map(|(s, _)| s);
+    let sc_rs = parse_shortcut_str(&settings.hotkey_respawn)
+        .or_else(|_| parse_shortcut_str(&defaults.hotkey_respawn))
+        .ok()
+        .map(|(s, _)| s);
 
     let _ = app.global_shortcut().unregister_all();
 
-    let shortcuts: Vec<(Shortcut, &'static str)> = vec![
-        (sc_ov, "toggle_overlay"),
-        (sc_lk, "toggle_lock"),
-        (sc_rs, "respawn"),
+    let mut status = HotkeyStatus::default();
+    let entries: [(&'static str, Option<Shortcut>); 3] = [
+        ("toggle_overlay", sc_ov),
+        ("toggle_lock", sc_lk),
+        ("respawn", sc_rs),
     ];
 
-    for (sc, action) in shortcuts {
+    for (action, sc_opt) in entries {
+        let Some(sc) = sc_opt else {
+            let msg = Some("Invalid shortcut format".to_string());
+            match action {
+                "toggle_overlay" => status.toggle_overlay_error = msg,
+                "toggle_lock" => status.toggle_lock_error = msg,
+                "respawn" => status.respawn_error = msg,
+                _ => {}
+            }
+            continue;
+        };
+
         let action_name = action;
-        app.global_shortcut()
+        let reg_res = app
+            .global_shortcut()
             .on_shortcut(sc, move |app_handle, _shortcut, event| {
                 if event.state != ShortcutState::Pressed {
                     return;
@@ -1321,28 +1368,60 @@ fn register_global_hotkeys_from_settings(
                         let _ = do_toggle_overlay(app_handle);
                     }
                     "toggle_lock" => {
-                        let st = app_handle.state::<AppState>();
-                        let next_locked = st
-                            .tracker
-                            .lock()
-                            .map(|t| !t.overlay_locked)
-                            .unwrap_or(true);
+                        let next_locked = {
+                            let st = app_handle.state::<AppState>();
+                            st.tracker
+                                .lock()
+                                .map(|t| !t.overlay_locked)
+                                .unwrap_or(true)
+                        };
                         let _ = do_set_overlay_locked(app_handle, next_locked);
                     }
                     "respawn" => {
-                        let st = app_handle.state::<AppState>();
-                        if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock()) {
-                            if let Ok(snap) = tr.respawn(&db) {
-                                emit_live_state(app_handle, &snap);
-                            }
+                        let snap_opt = {
+                            let st = app_handle.state::<AppState>();
+                            let res = if let (Ok(db), Ok(mut tr)) = (st.db.lock(), st.tracker.lock())
+                            {
+                                tr.respawn(&db).ok()
+                            } else {
+                                None
+                            };
+                            res
                         };
+                        if let Some(snap) = snap_opt {
+                            emit_live_state(app_handle, &snap);
+                        }
                     }
                     _ => {}
                 }
-            })
-            .map_err(|e| format!("Failed registering global hotkey for {action}: {e}"))?;
+            });
+
+        match reg_res {
+            Ok(()) => match action {
+                "toggle_overlay" => status.toggle_overlay_ok = true,
+                "toggle_lock" => status.toggle_lock_ok = true,
+                "respawn" => status.respawn_ok = true,
+                _ => {}
+            },
+            Err(e) => {
+                let msg = Some(format!("In use by another app or unavailable ({e})"));
+                match action {
+                    "toggle_overlay" => status.toggle_overlay_error = msg,
+                    "toggle_lock" => status.toggle_lock_error = msg,
+                    "respawn" => status.respawn_error = msg,
+                    _ => {}
+                }
+            }
+        }
     }
-    Ok(())
+
+    if let Some(st) = app.try_state::<AppState>() {
+        if let Ok(mut guard) = st.hotkey_status.lock() {
+            *guard = status.clone();
+        }
+    }
+    let _ = app.emit("hotkeys:status", &status);
+    status
 }
 
 // ── Entrypoint ───────────────────────────────────────────────────────────────
@@ -1359,6 +1438,7 @@ pub fn run() {
         watcher_stop: watcher_stop.clone(),
         steam_players_cache: Mutex::new(None),
         discord_rpc: discord_rpc::DiscordRpcManager::start(initial_discord_rpc),
+        hotkey_status: Mutex::new(HotkeyStatus::default()),
     };
 
     tauri::Builder::default()
@@ -1569,6 +1649,7 @@ pub fn run() {
             wipe_all_tracking_data,
             get_app_settings,
             save_app_settings,
+            get_hotkey_status,
             reset_overlay_position,
             get_app_data_summary,
             export_data_json,

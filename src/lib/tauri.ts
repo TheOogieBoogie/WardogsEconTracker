@@ -8,6 +8,7 @@ import type {
   CatalogItem,
   CatalogStatus,
   GameWindowInfo,
+  HotkeyStatus,
   KitItemEntry,
   KitPreset,
   LiveStateSnapshot,
@@ -169,6 +170,7 @@ export const api = {
   getAppSettings: () => invoke<AppSettings>("get_app_settings"),
   saveAppSettings: (settings: AppSettings) =>
     invoke<AppSettings>("save_app_settings", { settings }),
+  getHotkeyStatus: () => invoke<HotkeyStatus>("get_hotkey_status"),
   resetOverlayPosition: () => invoke<AppSettings>("reset_overlay_position"),
   getAppDataSummary: () => invoke<AppDataSummary>("get_app_data_summary"),
   exportDataJson: () => invoke<string>("export_data_json"),
@@ -184,6 +186,8 @@ export const api = {
     listen<AppSettings>("settings:updated", (ev) => cb(ev.payload)),
   onSceneOcrStatus: (cb: (status: SceneOcrStatus) => void): Promise<UnlistenFn> =>
     listen<SceneOcrStatus>("scene-ocr:status", (ev) => cb(ev.payload)),
+  onHotkeyStatus: (cb: (status: HotkeyStatus) => void): Promise<UnlistenFn> =>
+    listen<HotkeyStatus>("hotkeys:status", (ev) => cb(ev.payload)),
 };
 
 export function formatCash(amount: number, showSign = false): string {

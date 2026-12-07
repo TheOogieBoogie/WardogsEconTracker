@@ -32,6 +32,7 @@ import type {
   AppDataSummary,
   AppSettings,
   CatalogStatus,
+  HotkeyStatus,
   LiveStateSnapshot,
   OcrConfig,
   OcrEngineMode,
@@ -257,6 +258,7 @@ export function SettingsView(props: {
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wipingData, setWipingData] = useState(false);
   const [recordingHotkey, setRecordingHotkey] = useState<HotkeyField | null>(null);
+  const [hotkeyStatus, setHotkeyStatus] = useState<HotkeyStatus | null>(null);
 
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
     initialUpdateResult ?? null
@@ -300,14 +302,16 @@ export function SettingsView(props: {
   useEffect(() => {
     let active = true;
     let unlistenScene: (() => void) | null = null;
+    let unlistenHotkeys: (() => void) | null = null;
     Promise.all([
       api.getAppSettings().catch(() => DEFAULT_APP_SETTINGS),
       api.getOcrConfig().catch(() => null),
       api.getAppDataSummary().catch(() => null),
       api.hasDemoData().catch(() => false),
-      getVersion().catch(() => "0.1.8"),
+      getVersion().catch(() => "0.1.9"),
       api.getSceneOcrStatus().catch(() => null),
-    ]).then(([appSet, ocr, summary, demo, ver, sceneStatus]) => {
+      api.getHotkeyStatus().catch(() => null),
+    ]).then(([appSet, ocr, summary, demo, ver, sceneStatus, hkStatus]) => {
       if (!active) return;
       setSettings(appSet);
       if (ocr) setOcrConfig(ocr);
@@ -315,6 +319,7 @@ export function SettingsView(props: {
       setHasDemo(demo);
       if (ver) setAppVersion(ver);
       if (sceneStatus) setSceneOcrStatus(sceneStatus);
+      if (hkStatus) setHotkeyStatus(hkStatus);
     });
 
     api
@@ -327,9 +332,20 @@ export function SettingsView(props: {
       })
       .catch(() => {});
 
+    api
+      .onHotkeyStatus((st) => {
+        if (active) setHotkeyStatus(st);
+      })
+      .then((fn) => {
+        if (active) unlistenHotkeys = fn;
+        else fn();
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
       if (unlistenScene) unlistenScene();
+      if (unlistenHotkeys) unlistenHotkeys();
     };
   }, []);
 
@@ -1323,28 +1339,62 @@ export function SettingsView(props: {
                 const isRecording = recordingHotkey === row.field;
                 const currentBinding =
                   settings[row.field] || DEFAULT_HOTKEYS[row.field];
+                const regOk =
+                  hotkeyStatus === null
+                    ? null
+                    : row.field === "hotkey_toggle_overlay"
+                      ? hotkeyStatus.toggle_overlay_ok
+                      : row.field === "hotkey_toggle_lock"
+                        ? hotkeyStatus.toggle_lock_ok
+                        : hotkeyStatus.respawn_ok;
+                const regErr =
+                  hotkeyStatus === null
+                    ? null
+                    : row.field === "hotkey_toggle_overlay"
+                      ? hotkeyStatus.toggle_overlay_error
+                      : row.field === "hotkey_toggle_lock"
+                        ? hotkeyStatus.toggle_lock_error
+                        : hotkeyStatus.respawn_error;
                 return (
                   <div
                     key={row.field}
                     className="grid grid-cols-12 items-center gap-2 px-3.5 py-2.5 text-xs"
                   >
-                    <div className="col-span-5">
+                    <div className="col-span-5 flex items-center gap-1.5 min-w-0">
                       <button
                         type="button"
                         onClick={() =>
                           setRecordingHotkey(isRecording ? null : row.field)
                         }
                         title="Click and press a new key combination (Esc to cancel)"
-                        className={`font-mono text-[11px] font-semibold px-2 py-1 rounded border transition-colors cursor-pointer ${
+                        className={`font-mono text-[11px] font-semibold px-2 py-1 rounded border transition-colors cursor-pointer truncate ${
                           isRecording
                             ? "bg-amber-500/20 border-amber-400/60 text-amber-300 animate-pulse"
-                            : "bg-zinc-900 border-zinc-700 text-emerald-300 hover:border-sky-400/60 hover:text-sky-200"
+                            : regOk === false
+                              ? "bg-amber-950/40 border-amber-500/50 text-amber-300 hover:border-sky-400/60"
+                              : "bg-zinc-900 border-zinc-700 text-emerald-300 hover:border-sky-400/60 hover:text-sky-200"
                         }`}
                       >
                         {isRecording ? "Press keys… (Esc)" : currentBinding}
                       </button>
+                      {regOk === true && (
+                        <span
+                          className="h-2 w-2 rounded-full bg-emerald-400 shrink-0"
+                          title="Registered and active in-game"
+                        />
+                      )}
                     </div>
-                    <div className="col-span-7 text-zinc-300">{row.action}</div>
+                    <div className="col-span-7 flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-zinc-300 truncate">{row.action}</span>
+                      {regOk === false && (
+                        <span
+                          title={regErr ?? "Shortcut is in use by another app"}
+                          className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-amber-300"
+                        >
+                          In use
+                        </span>
+                      )}
+                    </div>
                   </div>
                 );
               })}
