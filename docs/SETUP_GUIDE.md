@@ -11,8 +11,8 @@ This guide walks you through calibrating **WARDOGS Economy Tracker** for the fir
    - *Why?* Exclusive Fullscreen blocks Windows screen capture and hides the transparent in-game HUD overlay.
 2. **Keep HUD corners unobstructed**
    - Make sure Steam FPS counters, NVIDIA/AMD overlays, or Discord overlays aren't sitting directly on top of your top-right **Cash Bankroll** (`$15,481`) or bottom-right **Weapon/Vehicle** readout.
-3. **Windows OCR Support**
-   - The app uses built-in **Windows 10/11 Media OCR** (`Windows.Media.Ocr`) — no third-party OCR installs or Python runtimes required.
+3. **Built-in PP-OCRv4 CPU OCR (Default)**
+   - The app defaults to embedded **PP-OCRv4 CPU** neural scene-text OCR (100% local pure Rust — no Python or third-party runtimes required). On first launch, it automatically downloads the one-time **11.8 MB** ONNX models in the background. **Hybrid** and native **Windows 10/11 Media OCR** are also available anytime in **Settings** or **OCR Calibrator**.
 
 ---
 
@@ -28,17 +28,16 @@ This guide walks you through calibrating **WARDOGS Economy Tracker** for the fir
 
 1. Load into a WARDOGS match (or Training / Deployment screen where your HUD is visible).
 2. In WARDOGS Economy Tracker, open the **OCR Calibrator** tab.
-3. Select the monitor WARDOGS is running on from the **Monitor** dropdown and click **Capture Monitor**.
-   - *Tip:* You can also click **Load Screenshot** to calibrate offline using any full-resolution screenshot taken in WARDOGS.
 
-### Option A — Standard 16:9 Monitors (1080p, 1440p, 4K)
-Click **Auto-Fill WARDOGS 16:9 HUD**. This automatically places all three live HUD boxes scaled to your monitor resolution:
-- **Cash HUD** (Green)
-- **Balance Change Feed** (Red)
-- **Active Weapon / Vehicle HUD** (Amber)
+### Option A — 1-Click Auto-Calibrate (Recommended for 16:9 & Ultrawide)
+Click the green **Auto-Calibrate** button. In one step it automatically:
+1. Detects the monitor WARDOGS is running on (or uses your loaded screenshot if calibrating offline) and captures a screenshot.
+2. Places all three live HUD boxes (**Cash HUD**, **Balance Change Feed**, and **Active Weapon / Vehicle HUD**) and runs **smart HUD snapping** to lock onto your exact bankroll & gear coordinates on 16:9, 16:10, or Ultrawide screens.
+3. Runs OCR test reads on all three boxes and opens the **Auto-Calibration Test Results** review dialog showing cropped previews and parsed readouts.
+4. Click **Save Calibration** if the readings look clean, **Adjust Manually** to drag-tweak any box on the canvas, or **Discard** to revert to your previous boxes.
 
-### Option B — Ultrawide (21:9 / 32:9), 16:10, or Custom HUD Scale
-Select each tab at the top of the canvas and click-and-drag a box directly on the screenshot:
+### Option B — Manual Box Drawing / Fine-Tuning
+If you prefer to draw or fine-tune boxes manually, click **Capture Monitor** (or **Load Screenshot**), pick each tab at the top of the canvas, and click-and-drag a box directly on the screenshot:
 
 | Box Tab | Color | Required? | Where to Draw & Tips |
 | :--- | :---: | :---: | :--- |
@@ -47,37 +46,35 @@ Select each tab at the top of the canvas and click-and-drag a box directly on th
 | **Active Weapon / Vehicle HUD** | Amber | Recommended | Draw around the bottom-right weapon/vehicle name readout (e.g., `M500 // 12G`, `Z20 Lakota`, `Kodiak`). This attributes your earnings and kills to the exact weapon or vehicle you're using. |
 | **Loadout Screen** | Blue | Optional | Only needed if you use the inventory/loadout scanner. |
 
-### Test & Save Your Calibration
-1. Select the **Cash HUD** tab and click **Test OCR on Active Box**.
-2. Check the **OCR Test Result** panel on the right — you should see the exact parsed bankroll (e.g., `$15,481`).
-3. Repeat **Test OCR on Active Box** for **Balance Change Feed** and **Active Weapon / Vehicle HUD** if you drew them.
-4. Recommended OCR settings (already set by default):
-   - **Invert Light Text on Dark HUD:** `ON` (best for WARDOGS' white/bright HUD font)
-   - **Poll Interval:** `500ms` (balanced CPU & responsiveness; use `250ms` for fast capture or `1000ms` for ultra-low CPU)
-   - **Stability Ticks:** `2` (requires 2 matching readings in a row before logging a cash change — prevents transient HUD glitches)
-   - **Pause OCR When WARDOGS Unfocused (Alt-Tab Guard):** `ON` (in **Settings**)
-5. Click **Save Calibration**.
+### Recommended OCR Settings (Already Set by Default)
+- **OCR Engine:** `PP-OCRv4` (maximum HUD accuracy; switchable to `Hybrid` or `Windows` anytime — changes hot-reload automatically even while Live OCR is running)
+- **Invert Light Text on Dark HUD:** `ON` (best for WARDOGS' white/bright HUD font)
+- **Poll Interval:** `500ms` (balanced CPU & responsiveness; use `250ms` for fast capture or `1000ms` for ultra-low CPU)
+- **Stability Ticks:** `2` (requires 2 matching readings in a row before logging a cash change — prevents transient HUD glitches)
+- **Auto-start with game:** `ON` (automatically starts Live OCR when WARDOGS launches and stops it when WARDOGS closes)
+- **Pause OCR When WARDOGS Unfocused (Alt-Tab Guard):** `ON` (in **Settings**)
+
+If you drew or adjusted boxes manually, click **Test OCR Now** to verify, then click **Save Calibration**.
 
 ---
 
 ## Step 3: Capture Your First Live Session
 
-1. Open the **Live Session** tab and click **Start Live OCR**.
-   - *Tip:* Enable **Auto-Start OCR With Game** in **Settings** so capture starts automatically whenever WARDOGS is running.
+1. Open the **Live Session** tab and click **Start Live OCR** (or let **Auto-start with game** start capture automatically as soon as WARDOGS launches).
 2. **Automatic Session Start:** As soon as OCR reads your first stable bankroll in-game, the tracker automatically opens a **Session**, **Match**, and **Active Life** — no manual bankroll typing needed!
 3. **Position Your In-Game Overlay:**
    - Press **`Ctrl+Shift+O`** to show or hide the transparent HUD overlay.
    - Press **`Ctrl+Shift+L`** to unlock dragging, drag the overlay to your preferred screen corner, then press **`Ctrl+Shift+L`** again to lock it click-through.
-   - Customize overlay opacity, compact mode, and visible widgets anytime in **Settings**.
+   - Customize overlay opacity, compact mode, visible widgets, **custom global hotkeys** (with **Reset Defaults**), and **Discord Rich Presence** anytime in **Settings**.
 4. **Track Each Life & Respawn:**
    - As you buy gear, refuel/repair vehicles, or earn cash from kills/revives/zones, your **Break-Even Progress Bar**, **Life Net P/L**, and **Real-Time Bankroll Curve** update live.
-   - Whenever you die and respawn, press **`Ctrl+Shift+N`** (or click **Respawned** on the dashboard). This records the death on your finished life and immediately starts a fresh life.
+   - Whenever you die and respawn, press **`Ctrl+Shift+N`** (or your custom Respawned hotkey / dashboard button). This records the death on your finished life and immediately starts a fresh life.
 5. **Quick Fixes & Manual Controls (Optional):**
-   - **Stray or mislabeled OCR event?** In the **Live Cash Event Feed**, use the dropdown on any event to reclassify it (`Earning`, `Kit Buy`, `Resupply`, `Vehicle`, `Adjustment`) or click the trash icon to delete it — totals recalculate immediately.
+   - **Stray or mislabeled OCR event?** In the **Live Cash Event Feed**, use the dropdown on any event to reclassify it (`Earning`, `Gear Buy`, `Resupply`, `Vehicle`, `Adjustment`) or click the trash icon to delete it — totals recalculate immediately.
    - **Manual combat stats / cash:** Use `+Kill`, `+Assist`, `+Revive` or the **Manual Cash** row if you ever want to log something manually.
    - **Pin an Unlock Goal:** Click **Set Goal** on any item in **Wiki & Stats → Items & Gear** or **Progression & Ranks** to track live cash ETA and required role XP right on your Live Session banner and overlay.
 6. **Finishing Up:**
-   - When you're done playing, click **Stop OCR** / **End Session**. Your full session is saved locally and immediately available in **Analytics** and **History**.
+   - When you're done playing, click **Stop OCR** / **End Session** (or simply close WARDOGS if **Auto-start with game** is active). Your full session is saved locally and immediately available in **Analytics** and **History**.
 
 ---
 
@@ -96,6 +93,7 @@ Select each tab at the top of the canvas and click-and-drag a box directly on th
 | **Cash reads wrong digits or ignores `$`** | Redraw the **Cash HUD** box tightly around the bankroll so the `$` sign is cleanly inside the box and no neighboring numbers (`-$10,600`, FPS, ping) touch the edges. Keep **Invert Light Text** `ON`. |
 | **Overlay won't appear over the game** | Switch WARDOGS from Fullscreen to **Borderless Windowed**, then toggle **`Ctrl+Shift+O`**. If it's off-screen after changing monitors, click **Reset Overlay Position** in **Settings**. |
 | **Numbers jump when opening Inventory or Alt-Tabbing** | Ensure **Pause OCR When WARDOGS Unfocused (Alt-Tab Guard)** is `ON` in **Settings** and **Stability Ticks** is set to `2` or `3`. Built-in snap-back rollback also auto-reverts brief menu occlusions. |
-| **Ultrawide boxes don't line up after Auto-Fill** | **Auto-Fill WARDOGS 16:9 HUD** assumes a 16:9 aspect ratio. On 21:9 or 32:9 monitors, draw each box manually on a captured screenshot and click **Test OCR** to confirm. |
+| **Ultrawide boxes don't line up** | Click **Auto-Calibrate** while your HUD is visible — it scans the HUD corners with PP-OCRv4 and smart-snaps automatically. If a box still needs a nudge, click **Adjust Manually** in the review dialog and drag-tweak it. |
+| **PP-OCRv4 models didn't download (offline / firewall)** | Click **Download PP-OCRv4 Models (11.8 MB)** in **Settings → Live OCR & Capture** once online, or switch the OCR Engine to **Windows OCR** for instant offline use. |
 | **HDR makes captured screenshots washed out** | Windows GDI capture can wash out bright HUD text when Windows Auto-HDR / HDR is active. If OCR struggles under HDR, try toggling **Invert Light Text** or disabling HDR for WARDOGS. |
-| **Windows OCR engine error** | Ensure at least one Windows display language pack (e.g., English US) is installed in **Windows Settings → Time & language → Language & region**. |
+| **Windows OCR engine error** | Switch to the default **PP-OCRv4** engine (which doesn't depend on Windows language packs), or install a Windows display language pack in **Windows Settings → Time & language → Language & region**. |

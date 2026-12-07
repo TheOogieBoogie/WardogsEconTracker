@@ -14,19 +14,23 @@ An **unofficial, fan-made** native Windows desktop companion for **WARDOGS** tha
 
 ## Anti-Cheat Safety (100% Elytra-Safe)
 WARDOGS Economy Tracker **never** reads game memory, hooks DirectX, modifies game files, or injects DLLs.
-- Live HUD reading uses standard **Windows GDI screen capture** on tiny calibrated HUD boxes + **native Windows 10/11 Media OCR** (`Windows.Media.Ocr`).
+- Live HUD reading uses standard **Windows GDI screen capture** on tiny calibrated HUD boxes + **embedded CPU-only PP-OCRv4 neural scene-text OCR** (pure Rust via `rten`, default, 100% local — with **Hybrid** and native **Windows 10/11 Media OCR** also available).
 - The in-game HUD overlay is a standard transparent, always-on-top, click-through Windows window that sits cleanly over **Borderless Windowed** mode.
 - All your session history, OCR configs, and synced game data stay **100% local on your PC** in SQLite.
 
 ---
 
 ## Features
-- **High-Accuracy Live HUD OCR**
+- **High-Accuracy Live HUD OCR (PP-OCRv4 CPU Default)**
+  - **Embedded PP-OCRv4 Neural OCR (Default):** Runs 100% locally in pure Rust on CPU (zero external DLLs or Python; one-time 11.8 MB ONNX model download happens automatically on first launch), alongside **Hybrid** and **Windows OCR** modes.
+  - **1-Click Auto-Calibrate:** Automatically detects your WARDOGS monitor, captures a live screenshot, draws & smart-snaps all 3 HUD boxes (including **Ultrawide** layouts), tests every box in one pass, and opens a visual review dialog to **Save**, **Adjust Manually**, or **Discard**.
   - Reads your top-right **Bankroll**, scrolling **Balance Change Feed** (`Control Zone`, `Hot Zone`, `Revive`, `Kill`, `Vehicle Refuelling`, `Vehicle Repairing`, `Vehicle Transport`), and bottom-right **Active Weapon / Vehicle HUD** (`M500 // 12G`, `Z20 Lakota`, `Kodiak`, etc.).
-  - Engineered for noisy game HUDs: Catmull-Rom bicubic upscaling + unsharp masking, HSV Value red-text preservation, multi-pass 2-of-3 consensus voting, comma-space stitching (`$15, 481` → `$15,481`), inventory/menu occlusion filtering, phantom-spike snap-back auto-rollback, and Alt-Tab foreground pause.
-- **Dual-Window Live Session Tracking**
+  - Engineered for noisy game HUDs: Catmull-Rom bicubic upscaling + unsharp masking, HSV Value red-text preservation, multi-pass consensus voting, comma-space stitching (`$15, 481` → `$15,481`), inventory/menu occlusion filtering, phantom-spike snap-back auto-rollback, Alt-Tab foreground pause, live **Auto-start with game** process watcher, and instant OCR hot-reload on save.
+- **Dual-Window Live Session Tracking & Discord Rich Presence**
   - **2nd-Monitor Tactical Dashboard:** Real-time bankroll curve, current life break-even progress bar, single-click **Respawned** (`Ctrl+Shift+N`) life cycling, live detected weapon/vehicle status, pinned **Unlock Goals** (tracking both cash ETA and required role XP), live **Steam Online** player count, and 1-click event reclassification or deletion.
   - **Transparent In-Game HUD Overlay:** Compact click-through overlay with customizable opacity, compact mode, toggleable widgets, and remembered screen position.
+  - **Discord Rich Presence:** Broadcasts your live WARDOGS Session Net P/L (`$/hr`), active weapon/vehicle, and current life P/L on Discord with clickable **GitHub / Download** and **IGY6 Community (`igy6.win`)** buttons (toggleable anytime in **Settings**).
+  - **Native In-App Browser:** All external MetaForge, Wiki, and Steam patch links open inside a dark built-in browser window that closes cleanly with the app.
 - **Profitability & Vehicle Economics Analytics**
   - Per-life profitability metrics (Net P/L, Avg/Life, Profit/Min, ROI %, Break-Even %, K/D, sample-size confidence, and verdicts: `Printer`, `Solid`, `Break-Even`, `Trap`, `Money Pit`).
   - **K/D vs. Profit/Life Quadrant Chart**, **Marginal Gear Impact**, **Vehicle Sortie Economics** (purchase + refuel + repair vs. transport & combat earnings), and **Top Income Sources & Expense Reasons**.
@@ -36,24 +40,26 @@ WARDOGS Economy Tracker **never** reads game memory, hooks DirectX, modifies gam
   - **Cash & XP Payouts:** Searchable, group-filterable table of all **462 WARDOGS cash & XP reward rules** (Base / Control Zone / Hot Zone payouts, bonuses, diminishing returns, and match placement bonuses).
   - **Patch Notes & Diffs:** Datamined build-to-build item stat diffs and official Steam patch notes/news.
   - **Progression & Ranks:** Role Lv.1–100 XP curves, searchable role unlock trees, and 1-click **Set Goal**.
-- **Settings, Season Reset & Auto-Updater**
-  - Live overlay customization, OCR tuning, CSV & JSON backup exports, **Season Reset / Wipe Data** (clears match history for a new season while preserving your OCR calibration, settings, and Wiki catalog), and signed automatic updates directly from GitHub Releases.
+- **Settings, Custom Hotkeys, Season Reset & Auto-Updater**
+  - Live overlay customization, **configurable global hotkeys** with **Reset Defaults**, Discord Rich Presence toggle, OCR engine & polling tuning, CSV & JSON backup exports, **Season Reset / Wipe Data** (clears match history for a new season while preserving your OCR calibration, settings, and Wiki catalog), and signed automatic updates directly from GitHub Releases.
 
 ---
 
 ## Installation & Quick Start
 1. Download and run the latest `-setup.exe` (or `.msi`) installer from [**GitHub Releases**](https://github.com/TheOogieBoogie/WardogsEconTracker/releases/latest).
 2. Set **WARDOGS** to **Borderless Windowed** mode so the transparent overlay can sit cleanly on top.
-3. Open **Wiki & Stats** (or **Settings**) and click **Sync Patch Stats** once to download and cache the latest item, ballistics, payout, and progression data.
-4. Open **OCR Calibrator** → select your game monitor → click **Capture Monitor** → click **Auto-Fill WARDOGS 16:9 HUD** (or draw custom boxes for Ultrawide) → verify reads with **Test OCR** → click **Save Calibration**.
-5. Open **Live Session** → click **Start Live OCR**, press **`Ctrl+Shift+O`** to show the overlay, and press **`Ctrl+Shift+N`** whenever you respawn.
+3. Open **Wiki & Stats** (or **Settings**) and click **Sync Patch Stats** once to download and cache the latest item, ballistics, payout, and progression data. *(PP-OCRv4 neural models download automatically in the background on first launch.)*
+4. Open **OCR Calibrator** with your WARDOGS HUD visible → click **Auto-Calibrate** → confirm the cropped bankroll & gear preview in the dialog → click **Save Calibration**.
+5. Open **Live Session** → click **Start Live OCR** (or leave **Auto-start with game** enabled), press **`Ctrl+Shift+O`** to show the overlay, and press **`Ctrl+Shift+N`** whenever you respawn.
 
 📖 **Need detailed instructions or troubleshooting?** Read the full [**First-Time OCR & Session Capture Guide**](docs/SETUP_GUIDE.md).
 
 ---
 
-## Global Hotkeys
-| Shortcut | Action |
+## Global Hotkeys (Configurable)
+All hotkeys below are defaults and can be rebound (or reset to defaults) anytime in **Settings → Global Hotkeys & About** — changes apply in-game immediately without restarting.
+
+| Default Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+Shift+O` | Show / Hide in-game HUD overlay |
 | `Ctrl+Shift+L` | Lock / Unlock overlay dragging (click-through toggle) |
