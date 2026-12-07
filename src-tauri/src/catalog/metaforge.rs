@@ -924,6 +924,9 @@ pub fn enrich_items_with_metaforge(
                                 "falloff",
                                 "weaponClass",
                                 "calibre",
+                                "randomDeviation",
+                                "focusRecoilReduction",
+                                "recoilResetTime",
                             ] {
                                 if let Some(v) = b.get(key) {
                                     if !v.is_null() {

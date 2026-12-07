@@ -1656,7 +1656,12 @@ function WeaponStatsPanel({ stats }: { stats: AnyStats }) {
               <span className="text-rose-400">●</span> End
             </span>
           </div>
-          <RecoilPatternSvg points={stats.recoilPattern} className="w-full h-36" />
+          <RecoilPatternSvg
+            points={stats.recoilPattern}
+            className="w-full h-44"
+            randomDeviation={asNum(stats.randomDeviation) ?? 15}
+            accuracyMoa={asNum(stats.accuracy) ?? asNum(stats.accuracyMoa) ?? 1.5}
+          />
         </div>
       )}
     </div>

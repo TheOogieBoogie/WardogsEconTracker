@@ -508,6 +508,21 @@ export interface BallisticsWeapon {
   falloff?: number[][];
   recoilPattern?: { x: number; y: number }[];
   magSize?: number;
+  randomDeviation?: number;
+  focusRecoilReduction?: number;
+  recoilResetTime?: number;
+  recoilPitchMax?: number;
+  viewKickMultiplier?: number;
+  hipSpread?: {
+    standing?: number[];
+    crouch?: number[];
+    prone?: number[];
+  };
+}
+
+export interface StanceRecoilEntry {
+  v: number;
+  h: number;
 }
 
 export interface BallisticsData {
@@ -518,6 +533,14 @@ export interface BallisticsData {
   rounds: BallisticsRound[];
   armour: BallisticsArmour[];
   calibres: Record<string, BallisticsCalibre>;
+  stanceRecoil?: Record<
+    string,
+    {
+      standing?: StanceRecoilEntry;
+      crouch?: StanceRecoilEntry;
+      prone?: StanceRecoilEntry;
+    }
+  >;
   weapons: BallisticsWeapon[];
 }
 
